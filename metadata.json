@@ -1,0 +1,8 @@
+{
+  "name": "LuminaLex",
+  "description": "Premium English-Persian vocabulary learning studio with 3D flashcards, FSRS spaced repetition, 10 interactive modes, and AI tutor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

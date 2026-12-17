@@ -1,0 +1,206 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createSeedVocabulary } from './seedVocabulary';
+import { SEED_COLLECTIONS } from './seedCollections';
+import { scheduleNextReview, isWordDue, buildStudyQueue, getUpcomingWorkload } from './fsrs';
+import { buildQuizQuestions, checkTextAnswer, maskWordInSentence, calculateSessionXP } from './quizEngine';
+import { searchVocabulary } from './searchEngine';
+import { computeStatistics } from './statsEngine';
+import { exportVocabularyToCSV, exportVocabularyToJSON, importVocabularyFromText, isDuplicateEnglishWord } from './importExport';
+import type { ReviewLog } from './types';
+
+import { createInitialState, extractCompactPayload, hydrateCompactPayload } from '../services/storage';
+
+test('seed dataset provides >= 10,000 distinct American English words in a single unified bank', () => {
+  const words = createSeedVocabulary();
+  assert.ok(words.length >= 10000, `Expected >= 10000 offline words, got ${words.length}`);
+  assert.equal(SEED_COLLECTIONS.length, 1);
+  assert.equal(SEED_COLLECTIONS[0].id, 'all');
+
+  const uniqueLower = new Set(words.map((w) => w.englishWord.toLowerCase()));
+  assert.equal(uniqueLower.size, words.length, 'Seed vocabulary should not contain duplicate English words');
+  for (const w of words) {
+    assert.ok(w.persianMeaning.length > 0, `Missing Persian meaning for ${w.englishWord}`);
+    assert.ok(w.ipaPronunciation.length > 0, `Missing US IPA for ${w.englishWord}`);
+    assert.ok(w.collectionIds.includes('all'));
+  }
+});
+
+test('compact delta persistence preserves edits and custom words cleanly in minimal bytes', () => {
+  const initial = createInitialState(true);
+  initial.words[0] = {
+    ...initial.words[0],
+    isFavorite: !initial.words[0].isFavorite,
+    learningStatus: 'MASTERED',
+    totalReviewCount: 5,
+    updatedAt: '2026-12-16T12:00:00.000Z',
+  };
+  const compact = extractCompactPayload(initial);
+  const serialized = JSON.stringify(compact);
+  assert.ok(serialized.length < 50_000, `Compact payload too large: ${serialized.length}`);
+
+  const rehydrated = hydrateCompactPayload(JSON.parse(serialized));
+  assert.equal(rehydrated.words.length, initial.words.length);
+  assert.equal(rehydrated.words[0].learningStatus, 'MASTERED');
+  assert.equal(rehydrated.words[0].totalReviewCount, 5);
+});
+
+test('FSRS schedules easy recall further out than again/hard and promotes to MASTERED', () => {
+  const words = createSeedVocabulary();
+  const base = words[0];
+  const now = new Date('2026-12-01T10:00:00.000Z');
+
+  const againRes = scheduleNextReview(base, 'again', now);
+  const hardRes = scheduleNextReview(base, 'hard', now);
+  const easyRes = scheduleNextReview(base, 'easy', now);
+
+  assert.equal(againRes.learningStatus, 'LEARNING');
+  assert.equal(againRes.lapses, 1);
+  assert.ok(easyRes.repetitionInterval > hardRes.repetitionInterval);
+
+  // Repeated successful reviews eventually promote to MASTERED
+  let current = {
+    ...base,
+    ...easyRes,
+    lastReviewedDate: now.toISOString(),
+    totalReviewCount: 1,
+    successfulReviewCount: 1,
+  };
+  for (let i = 0; i < 3; i += 1) {
+    const nextNow = new Date(current.nextReviewDate!);
+    const next = scheduleNextReview(current, 'easy', nextNow);
+    current = {
+      ...current,
+      ...next,
+      lastReviewedDate: nextNow.toISOString(),
+      totalReviewCount: current.totalReviewCount + 1,
+      successfulReviewCount: current.successfulReviewCount + 1,
+    };
+  }
+  assert.equal(current.learningStatus, 'MASTERED');
+  assert.ok(current.repetitionInterval >= 21);
+});
+
+test('Study queue respects daily limits and suspended state', () => {
+  const words = createSeedVocabulary();
+  const now = new Date('2026-12-10T10:00:00.000Z');
+  words[0].learningStatus = 'REVIEW';
+  words[0].nextReviewDate = '2026-12-09T10:00:00.000Z';
+  words[1].learningStatus = 'SUSPENDED';
+  words[1].nextReviewDate = '2026-12-09T10:00:00.000Z';
+
+  assert.equal(isWordDue(words[0], now), true);
+  assert.equal(isWordDue(words[1], now), false);
+
+  const queue = buildStudyQueue(words, 5, 10, 0, 0, 'ALL', now);
+  assert.equal(queue.dueWords.length, 1);
+  assert.equal(queue.newWords.length, 5);
+  assert.equal(queue.combined.length, 6);
+
+  const forecast = getUpcomingWorkload(words, 7, now);
+  assert.equal(forecast.length, 7);
+  assert.equal(forecast[0].count, 1);
+});
+
+test('Quiz engine handles multiple choice, fill blank, spelling check, and XP', () => {
+  const words = createSeedVocabulary();
+  const targets = words.slice(0, 5);
+
+  const mc = buildQuizQuestions(targets, words, 'multiple_choice');
+  assert.equal(mc.length, 5);
+  assert.equal(mc[0].options?.length, 4);
+  assert.ok(mc[0].options?.includes(targets[0].persianMeaning));
+
+  const masked = maskWordInSentence('Finding that book was pure serendipity.', 'Serendipity');
+  assert.ok(masked.includes('________'));
+
+  assert.equal(checkTextAnswer('  serendipity ', 'Serendipity'), true);
+  assert.equal(checkTextAnswer('serendipit', 'Serendipity'), false);
+  assert.ok(calculateSessionXP(5, 5, 'mixed_review') > calculateSessionXP(3, 5, 'multiple_choice'));
+});
+
+test('Search engine matches Persian, English, synonyms, and filters', () => {
+  const words = createSeedVocabulary();
+  const resEn = searchVocabulary(words, {
+    query: 'serend',
+    cefrLevel: 'ALL',
+    partOfSpeech: 'ALL',
+    collectionId: 'ALL',
+    learningStatus: 'ALL',
+    favoritesOnly: false,
+    difficulty: 'ALL',
+  });
+  assert.equal(resEn[0]?.englishWord, 'Serendipity');
+
+  const resFa = searchVocabulary(words, {
+    query: 'تاب‌آوری',
+    cefrLevel: 'ALL',
+    partOfSpeech: 'ALL',
+    collectionId: 'ALL',
+    learningStatus: 'ALL',
+    favoritesOnly: false,
+    difficulty: 'ALL',
+  });
+  assert.ok(resFa.some((w) => w.englishWord === 'Resilience'));
+});
+
+test('Import/export validates input, detects duplicates, and preserves existing words', () => {
+  const words = createSeedVocabulary().slice(0, 5);
+  assert.ok(isDuplicateEnglishWord('serendipity', words));
+
+  const jsonExport = exportVocabularyToJSON(words);
+  const csvExport = exportVocabularyToCSV(words);
+  assert.ok(csvExport.includes('Serendipity'));
+
+  const dupResult = importVocabularyFromText(jsonExport, words);
+  assert.equal(dupResult.added.length, 0);
+  assert.equal(dupResult.duplicatesSkipped.length, 5);
+
+  const badCsv = importVocabularyFromText('englishWord,persianMeaning', words);
+  assert.ok(badCsv.errors.length > 0);
+
+  const validCsv = importVocabularyFromText('englishWord,persianMeaning,ipaPronunciation\nEuphoria,سرخوشی شدید,/juːˈfɔː.ri.ə/', words);
+  assert.equal(validCsv.added.length, 1);
+  assert.equal(validCsv.added[0].englishWord, 'Euphoria');
+});
+
+test('Statistics engine computes accurate totals, streaks, and accuracy from logs', () => {
+  const words = createSeedVocabulary().slice(0, 10);
+  words[0].learningStatus = 'MASTERED';
+  words[1].learningStatus = 'LEARNING';
+
+  const now = new Date('2026-12-16T12:00:00.000Z');
+  const yesterday = new Date('2026-12-15T12:00:00.000Z');
+  const logs: ReviewLog[] = [
+    {
+      id: 'l1',
+      wordId: words[0].id,
+      mode: 'classic_flashcard',
+      grade: 'easy',
+      wasCorrect: true,
+      responseTimeMs: 2500,
+      previousStatus: 'NEW',
+      newStatus: 'REVIEW',
+      scheduledDays: 5,
+      reviewedAt: yesterday.toISOString(),
+    },
+    {
+      id: 'l2',
+      wordId: words[1].id,
+      mode: 'multiple_choice',
+      grade: 'again',
+      wasCorrect: false,
+      responseTimeMs: 4000,
+      previousStatus: 'LEARNING',
+      newStatus: 'LEARNING',
+      scheduledDays: 0.01,
+      reviewedAt: now.toISOString(),
+    },
+  ];
+
+  const stats = computeStatistics(words, SEED_COLLECTIONS, logs, [], 7, now);
+  assert.equal(stats.totalWords, 10);
+  assert.equal(stats.masteredWords, 1);
+  assert.equal(stats.currentStreakDays, 2);
+  assert.equal(stats.averageAccuracyPercent, 50);
+});
