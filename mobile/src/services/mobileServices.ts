@@ -5,6 +5,16 @@ import type { AccentPreference, InterfaceLanguage } from '../core/types';
 
 let cachedUsVoiceId: string | undefined;
 
+function isLocalNativeVoice(voice: Speech.Voice): boolean {
+  const id = (voice.identifier ?? '').toLowerCase();
+  const name = (voice.name ?? '').toLowerCase();
+  return !id.includes('network') && !name.includes('network') && !id.includes('remote');
+}
+
+function normalizeNativeLang(lang: string | undefined): string {
+  return (lang ?? '').trim().toLowerCase().replace(/_/g, '-');
+}
+
 export async function speakMobileWord(
   text: string,
   _accent: AccentPreference = 'us',
@@ -12,31 +22,66 @@ export async function speakMobileWord(
 ): Promise<void> {
   const clean = text.trim();
   if (!clean) return;
-  try {
-    const speaking = await Speech.isSpeakingAsync();
-    if (speaking) {
-      await Speech.stop();
-      await new Promise((r) => setTimeout(r, 40));
+  const safeRate = Math.min(1.4, Math.max(0.65, Number.isFinite(rate) ? rate : 1.0));
+
+  const speakDefault = () => {
+    try {
+      Speech.speak(clean, {
+        language: 'en-US',
+        rate: safeRate,
+        pitch: 1.0,
+        volume: 1.0,
+      });
+    } catch {
+      // ignore if TTS engine is unavailable
     }
+  };
+
+  try {
+    try {
+      const speaking = await Speech.isSpeakingAsync();
+      if (speaking) {
+        await Speech.stop();
+        await new Promise((r) => setTimeout(r, 40));
+      }
+    } catch {
+      // ignore stop errors on devices with idle TTS
+    }
+
     if (!cachedUsVoiceId) {
       const voices = await Speech.getAvailableVoicesAsync().catch(() => []);
-      const us =
-        voices.find((v) => v.language?.toLowerCase() === 'en-us' && v.quality === 'Enhanced') ??
-        voices.find((v) => v.language?.toLowerCase() === 'en-us') ??
-        voices.find((v) => v.language?.toLowerCase().startsWith('en-us'));
-      cachedUsVoiceId = us?.identifier;
+      const localVoices = voices.filter(isLocalNativeVoice);
+      const localUs = localVoices.filter((v) => {
+        const l = normalizeNativeLang(v.language);
+        return l === 'en-us' || l.startsWith('en-us-');
+      });
+      const localEn = localVoices.filter((v) => {
+        const l = normalizeNativeLang(v.language);
+        return (l === 'en' || l.startsWith('en-')) && l !== 'en-gb' && !l.startsWith('en-gb-');
+      });
+      const picked =
+        localUs.find((v) => v.quality === 'Enhanced') ??
+        localUs[0] ??
+        localEn[0];
+      cachedUsVoiceId = picked?.identifier;
     }
+
+    const chosenVoice = cachedUsVoiceId;
     Speech.speak(clean, {
       language: 'en-US',
-      voice: cachedUsVoiceId,
-      rate: Math.min(1.4, Math.max(0.65, rate)),
+      ...(chosenVoice ? { voice: chosenVoice } : {}),
+      rate: safeRate,
       pitch: 1.0,
+      volume: 1.0,
+      onError: () => {
+        if (chosenVoice) {
+          cachedUsVoiceId = undefined;
+          speakDefault();
+        }
+      },
     });
   } catch {
-    Speech.speak(clean, {
-      language: 'en-US',
-      rate: Math.min(1.4, Math.max(0.65, rate)),
-    });
+    speakDefault();
   }
 }
 

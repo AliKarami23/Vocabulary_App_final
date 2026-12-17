@@ -10,6 +10,7 @@ import { exportVocabularyToCSV, exportVocabularyToJSON, importVocabularyFromText
 import type { ReviewLog } from './types';
 
 import { createInitialState, extractCompactPayload, hydrateCompactPayload } from '../services/storage';
+import { selectAmericanEnglishVoice } from '../services/audioService';
 
 test('seed dataset provides >= 10,000 distinct American English words in a single unified bank', () => {
   const words = createSeedVocabulary();
@@ -203,4 +204,27 @@ test('Statistics engine computes accurate totals, streaks, and accuracy from log
   assert.equal(stats.masteredWords, 1);
   assert.equal(stats.currentStreakDays, 2);
   assert.equal(stats.averageAccuracyPercent, 50);
+});
+
+test('Voice selector prefers local en-US voices over remote/network voices and normalizes en_US', () => {
+  const voices = [
+    { name: 'Google US English', lang: 'en-US', localService: false, voiceURI: 'google-us' },
+    { name: 'en-us-x-sfg-network', lang: 'en_US', localService: true, voiceURI: 'en-us-x-sfg-network' },
+    { name: 'Samantha', lang: 'en_US', localService: true, voiceURI: 'com.apple.voice.Samantha' },
+    { name: 'Daniel', lang: 'en-GB', localService: true, voiceURI: 'com.apple.voice.Daniel' },
+  ];
+  assert.equal(selectAmericanEnglishVoice(voices, true)?.name, 'Samantha');
+
+  // Remote-only US voice is used when online, skipped when offline, and skipped if excluded
+  const remoteOnly = [voices[0], voices[3]];
+  assert.equal(selectAmericanEnglishVoice(remoteOnly, true)?.name, 'Google US English');
+  assert.equal(selectAmericanEnglishVoice(remoteOnly, false), null);
+  assert.equal(selectAmericanEnglishVoice(remoteOnly, true, new Set(['google-us'])), null);
+
+  // Rejects en-GB-only and falls back to non-GB English like en-CA
+  assert.equal(selectAmericanEnglishVoice([voices[3]], true), null);
+  assert.equal(
+    selectAmericanEnglishVoice([{ name: 'Moira', lang: 'en-CA', localService: true }, voices[3]], false)?.name,
+    'Moira'
+  );
 });

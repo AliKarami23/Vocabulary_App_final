@@ -119,6 +119,7 @@ export function Flashcard3D({
       <GestureDetector gesture={swipeGesture}>
         <Pressable onPress={flipCard} style={styles.cardStage}>
           <Animated.View
+            pointerEvents={flipped ? 'none' : 'auto'}
             style={[
               styles.cardFace,
               { backgroundColor: palette.surfaceElevated, borderColor: palette.borderElevated },
@@ -171,6 +172,7 @@ export function Flashcard3D({
           </Animated.View>
 
           <Animated.View
+            pointerEvents={flipped ? 'auto' : 'none'}
             style={[
               styles.cardFace,
               styles.cardBack,

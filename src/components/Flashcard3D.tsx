@@ -227,9 +227,10 @@ export function Flashcard3D({
             {/* FRONT FACE */}
             {(!isFlipped || settings.flashcard3DEnabled) && (
               <div
+                aria-hidden={isFlipped}
                 className={`glass-card-elevated rounded-3xl p-6 flex flex-col justify-between min-h-[430px] sm:min-h-[455px] ${
                   settings.flashcard3DEnabled
-                    ? 'backface-hidden absolute inset-0'
+                    ? `backface-hidden absolute inset-0 ${isFlipped ? 'pointer-events-none' : 'pointer-events-auto'}`
                     : isFlipped
                     ? 'hidden'
                     : ''
@@ -298,17 +299,23 @@ export function Flashcard3D({
                   <div className="flex items-center justify-center gap-2.5">
                     <button
                       type="button"
-                      onClick={() => handleSpeak()}
-                      className="min-h-[40px] px-4 py-1.5 rounded-full bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-xs font-semibold text-slate-800 dark:text-white flex items-center gap-2 transition-colors"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSpeak();
+                      }}
+                      className="touch-manipulation min-h-[40px] px-4 py-1.5 rounded-full bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-xs font-semibold text-slate-800 dark:text-white flex items-center gap-2 transition-colors"
                     >
                       <span>🇺🇸 {lang === 'fa' ? 'تلفظ آمریکایی' : 'US Pronunciation'}</span>
                       <Volume2 className="w-3.5 h-3.5 text-sky-400" />
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleSpeak(0.75)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSpeak(0.75);
+                      }}
                       aria-label={lang === 'fa' ? 'تلفظ آهسته آمریکایی' : 'Slow US Pronunciation'}
-                      className="min-h-[40px] px-3 py-1.5 rounded-full bg-slate-100 dark:bg-white/[0.08] hover:bg-slate-200 dark:hover:bg-white/[0.14] border border-slate-200 dark:border-white/[0.12] text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition-colors"
+                      className="touch-manipulation min-h-[40px] px-3 py-1.5 rounded-full bg-slate-100 dark:bg-white/[0.08] hover:bg-slate-200 dark:hover:bg-white/[0.14] border border-slate-200 dark:border-white/[0.12] text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition-colors"
                     >
                       <span>0.75x</span>
                       <Volume2 className="w-3.5 h-3.5 text-sky-400" />
@@ -330,9 +337,10 @@ export function Flashcard3D({
             {/* BACK FACE (Rotated 180deg so text is never mirrored) */}
             {(isFlipped || settings.flashcard3DEnabled) && (
               <div
+                aria-hidden={!isFlipped}
                 className={`glass-card-elevated rounded-3xl p-6 flex flex-col justify-between min-h-[430px] sm:min-h-[455px] ${
                   settings.flashcard3DEnabled
-                    ? 'backface-hidden rotate-y-180 absolute inset-0'
+                    ? `backface-hidden rotate-y-180 absolute inset-0 ${isFlipped ? 'pointer-events-auto' : 'pointer-events-none'}`
                     : !isFlipped
                     ? 'hidden'
                     : ''
@@ -346,8 +354,11 @@ export function Flashcard3D({
                       </h3>
                       <button
                         type="button"
-                        onClick={() => handleSpeak()}
-                        className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-white/[0.08] text-xs font-mono-tabular text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/[0.14]"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSpeak();
+                        }}
+                        className="touch-manipulation mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-white/[0.08] text-xs font-mono-tabular text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/[0.14]"
                       >
                         <Volume2 className="w-3.5 h-3.5 text-sky-400" />
                         <span>{currentWord.ipaPronunciation || '/—/'}</span>
