@@ -11,12 +11,16 @@ import type { ReviewLog } from './types';
 
 import { createInitialState, extractCompactPayload, hydrateCompactPayload } from '../services/storage';
 import {
+  buildOnlineAudioCandidates,
   bytesToBase64,
+  GOOGLE_TTS_HOST,
+  OXFORD_HOST,
   parsePcm16Wav,
   resamplePcmChannel,
   resolveSpeechEngine,
   selectAmericanEnglishVoice,
   SILENT_MP3_DATA_URI,
+  YOUDAO_HOST,
 } from '../services/audioService';
 
 test('seed dataset provides >= 10,000 distinct American English words in a single unified bank', () => {
@@ -271,16 +275,53 @@ test('PCM WAV parser and chunked base64 encoder handle standard 16-bit mono WAV 
   assert.equal(bytesToBase64(big), Buffer.from(big).toString('base64'));
 });
 
-test('Speech engine resolver, PCM resampler, and silent MP3 unmute payload are valid', () => {
-  // Mobile auto defaults straight to built-in offline engine to avoid silent OS TTS
-  assert.equal(resolveSpeechEngine('auto', true, true, false), 'offline-mespeak');
-  // Desktop auto keeps natural native voice unless it failed
+test('Speech engine resolver, studio MP3 candidate builder, PCM resampler, and silent MP3 unmute payload are valid', () => {
+  // Auto selects studio human MP3 when online, device voice when offline, offline fallback last
+  assert.equal(resolveSpeechEngine('auto', true, true, false), 'online-mp3');
   assert.equal(resolveSpeechEngine('auto', false, true, false), 'speech-synthesis');
   assert.equal(resolveSpeechEngine('auto', false, true, true), 'offline-mespeak');
+  assert.equal(resolveSpeechEngine('auto', false, false, false), 'offline-mespeak');
   // Explicit overrides
-  assert.equal(resolveSpeechEngine('offline', false, true, false), 'offline-mespeak');
+  assert.equal(resolveSpeechEngine('studio', true, true, false), 'online-mp3');
+  assert.equal(resolveSpeechEngine('studio', false, true, false), 'speech-synthesis');
   assert.equal(resolveSpeechEngine('device', true, true, false), 'speech-synthesis');
-  assert.equal(resolveSpeechEngine('device', true, false, false), 'offline-mespeak');
+  assert.equal(resolveSpeechEngine('device', true, false, false), 'online-mp3');
+  assert.equal(resolveSpeechEngine('device', false, false, false), 'offline-mespeak');
+  assert.equal(resolveSpeechEngine('offline', true, true, false), 'offline-mespeak');
+
+  // Single English word -> Oxford studio human MP3 -> Google US TTS -> Youdao US
+  const single = buildOnlineAudioCandidates('Serendipity');
+  assert.deepEqual(
+    single.map((c) => c.label),
+    ['oxford', 'google', 'youdao']
+  );
+  assert.equal(
+    single[0].url,
+    'https://ssl.gstatic.com/dictionary/static/sounds/oxford/serendipity--_us_1.mp3'
+  );
+
+  // Multi-word phrase -> skips Oxford, uses Google US TTS -> Youdao US
+  const phrase = buildOnlineAudioCandidates('break a leg');
+  assert.deepEqual(
+    phrase.map((c) => c.label),
+    ['google', 'youdao']
+  );
+
+  // Cooldown host filtering & known Oxford misses
+  const filtered = buildOnlineAudioCandidates(
+    'Mordecai',
+    new Set([GOOGLE_TTS_HOST]),
+    new Set(['mordecai'])
+  );
+  assert.deepEqual(
+    filtered.map((c) => c.host),
+    [YOUDAO_HOST]
+  );
+  assert.equal(
+    buildOnlineAudioCandidates('hello', new Set([OXFORD_HOST, GOOGLE_TTS_HOST, YOUDAO_HOST])).length,
+    0
+  );
+  assert.equal(buildOnlineAudioCandidates('   ').length, 0);
 
   // Linear PCM resampler 22050 -> 44100
   const up = resamplePcmChannel(new Float32Array([0, 1, 0]), 22050, 44100);

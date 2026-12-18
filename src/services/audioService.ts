@@ -1,7 +1,11 @@
 import type { AccentPreference, InterfaceLanguage } from '../core/types';
 
-export type SpeechEnginePreference = 'auto' | 'offline' | 'device';
-export type SpeechEngineUsed = 'speech-synthesis' | 'offline-mespeak' | 'unavailable';
+export type SpeechEnginePreference = 'auto' | 'studio' | 'device' | 'offline';
+export type SpeechEngineUsed =
+  | 'online-mp3'
+  | 'speech-synthesis'
+  | 'offline-mespeak'
+  | 'unavailable';
 
 export interface PronunciationStatus {
   supported: boolean;
@@ -14,7 +18,8 @@ export interface PronunciationStatus {
 export interface SpeechPlaybackEvent {
   phase: 'loading' | 'playing' | 'ended' | 'failed';
   engine: SpeechEngineUsed;
-  transport?: 'webaudio' | 'html-audio' | 'speech-synthesis';
+  transport?: 'online-audio' | 'speech-synthesis' | 'webaudio' | 'html-audio';
+  sourceHost?: string;
 }
 
 export type SpeechEventListener = (event: SpeechPlaybackEvent) => void;
@@ -24,6 +29,12 @@ export interface VoiceLike {
   lang: string;
   localService?: boolean;
   voiceURI?: string;
+}
+
+export interface AudioCandidate {
+  host: string;
+  url: string;
+  label: 'oxford' | 'google' | 'youdao';
 }
 
 export interface ParsedPcmWav {
@@ -37,21 +48,28 @@ type OfflineTtsEngine = {
   synthAmericanWav: (text: string, speedWpm?: number) => number[] | Uint8Array | null;
 };
 
-const ENGINE_PREF_STORAGE_KEY = 'luminalex_speech_engine';
+// Versioned key resets any user who temporarily selected 'offline' during earlier troubleshooting
+// so they immediately receive the crystal-clear studio human voice after updating.
+const ENGINE_PREF_STORAGE_KEY = 'luminalex_speech_engine_v2';
 const NATURAL_VOICE_RE =
   /samantha|nicky|aaron|ava|allison|alex|zoe|siri|natural|neural|aria|jenny|guy|enhanced|premium|google us/i;
 const NETWORK_VOICE_RE = /\b(network|remote|online)\b|-(network|remote|online)\b/i;
+const SINGLE_WORD_RE = /^[a-z]+$/;
 const MAX_WAV_CACHE_ENTRIES = 20;
 const MAX_BLOB_URL_CACHE_ENTRIES = 10;
 const BLOB_REVOKE_DELAY_MS = 30_000;
+const ONLINE_CANDIDATE_TIMEOUT_MS = 2_400;
+const HOST_COOLDOWN_MS = 5 * 60 * 1_000;
 const OFFLINE_ENGINE_LOAD_TIMEOUT_MS = 8_000;
+
+export const OXFORD_HOST = 'ssl.gstatic.com';
+export const GOOGLE_TTS_HOST = 'translate.googleapis.com';
+export const YOUDAO_HOST = 'dict.youdao.com';
 
 /**
  * Valid 0.287s 44.1 kHz mono 32 kbps MPEG-1 Layer III silent audio (1,149 bytes).
- * Playing this via an unmuted <audio loop playsinline> element while Web Audio
- * speaks switches iOS AVAudioSession to the playback category so pronunciation
- * bypasses the physical Ring/Silent switch on all iOS versions (including iOS
- * Chrome/WKWebView and iOS < 16.4 where navigator.audioSession is absent).
+ * Used to unlock the shared <audio> element on first user gesture and to switch
+ * iOS AVAudioSession to the playback category during last-resort Web Audio playback.
  */
 export const SILENT_MP3_DATA_URI =
   'data:audio/mpeg;base64,//sQxAADwAABpAAAACAAADSAAAAETEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xLEKYPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xDEU4PAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EsR9A8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EMSnA8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sSxNCDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//sQxNYDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/+xLE1YPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/+xDE1gPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/7EsTVg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/7EMTWA8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV';
@@ -63,6 +81,7 @@ let gestureUnlockAttached = false;
 let visibilityListenerAttached = false;
 let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
 let webAudioCheckTimer: ReturnType<typeof setTimeout> | null = null;
+let onlineCandidateTimer: ReturnType<typeof setTimeout> | null = null;
 let unmuteStopTimer: ReturnType<typeof setTimeout> | null = null;
 let speechAudioEl: HTMLAudioElement | null = null;
 let iosUnmuteEl: HTMLAudioElement | null = null;
@@ -77,9 +96,13 @@ let speechPlaybackSeq = 0;
 let nativeSpeechFailed = false;
 let consecutiveSilentTimeouts = 0;
 let cachedEnginePref: SpeechEnginePreference | null = null;
+
 const failedVoiceIds = new Set<string>();
 const wavCache = new Map<string, Uint8Array>();
 const blobUrlCache = new Map<string, string>();
+const oxfordMissingWords = new Set<string>();
+const hostFailureCounts = new Map<string, number>();
+const hostDisabledUntil = new Map<string, number>();
 
 function normalizeLangTag(lang: string | undefined): string {
   return (lang ?? '').trim().toLowerCase().replace(/_/g, '-');
@@ -145,26 +168,108 @@ export function isMobileBrowser(): boolean {
 }
 
 /**
- * Pure engine resolver.
- * - 'offline' always selects the bundled deterministic meSpeak engine.
- * - 'device' prefers native speechSynthesis when available.
- * - 'auto' selects the bundled offline engine on mobile (where native
- *   speechSynthesis frequently emits onstart/onend silently due to missing
- *   voice packs, OEM TTS engines, or the iPhone hardware mute switch), and
- *   prefers the natural native voice on desktop.
+ * Pure engine selector for the first tier to attempt.
+ * - 'auto' (default) tries crystal-clear studio human MP3 audio whenever online,
+ *   then falls back to the device's natural voice, then bundled offline TTS.
+ * - 'studio' explicitly prefers studio MP3 audio.
+ * - 'device' uses the device's built-in speechSynthesis voice first.
+ * - 'offline' uses the bundled offline meSpeak engine directly.
  */
 export function resolveSpeechEngine(
   preference: SpeechEnginePreference,
-  mobile: boolean,
+  isOnline: boolean,
   hasNativeSpeech: boolean,
   nativeFailed: boolean
-): 'speech-synthesis' | 'offline-mespeak' {
+): 'online-mp3' | 'speech-synthesis' | 'offline-mespeak' {
   if (preference === 'offline') return 'offline-mespeak';
-  if (preference === 'device') {
-    return hasNativeSpeech ? 'speech-synthesis' : 'offline-mespeak';
+  if (preference === 'studio') {
+    if (isOnline) return 'online-mp3';
+    return hasNativeSpeech && !nativeFailed ? 'speech-synthesis' : 'offline-mespeak';
   }
-  if (mobile) return 'offline-mespeak';
+  if (preference === 'device') {
+    return hasNativeSpeech ? 'speech-synthesis' : isOnline ? 'online-mp3' : 'offline-mespeak';
+  }
+  // 'auto': best natural American English voice everywhere (iOS, Android, Desktop)
+  if (isOnline) return 'online-mp3';
   return hasNativeSpeech && !nativeFailed ? 'speech-synthesis' : 'offline-mespeak';
+}
+
+/**
+ * Builds an ordered list of studio-quality American English MP3 sources.
+ * 1. Real Oxford Dictionary human studio recording (44.1 kHz MP3, single words)
+ * 2. Google US English TTS (24 kHz MP3, requires no-referrer, handles all words & phrases)
+ * 3. Youdao US English TTS (48 kHz MP3, independent CDN backup)
+ */
+export function buildOnlineAudioCandidates(
+  text: string,
+  disabledHosts: ReadonlySet<string> = new Set(),
+  missingOxfordWords: ReadonlySet<string> = new Set()
+): AudioCandidate[] {
+  const clean = text.trim();
+  if (!clean) return [];
+  const lower = clean.toLowerCase();
+  const encoded = encodeURIComponent(clean);
+  const candidates: AudioCandidate[] = [];
+
+  if (
+    SINGLE_WORD_RE.test(lower) &&
+    !disabledHosts.has(OXFORD_HOST) &&
+    !missingOxfordWords.has(lower)
+  ) {
+    candidates.push({
+      host: OXFORD_HOST,
+      label: 'oxford',
+      url: `https://${OXFORD_HOST}/dictionary/static/sounds/oxford/${lower}--_us_1.mp3`,
+    });
+  }
+
+  if (!disabledHosts.has(GOOGLE_TTS_HOST)) {
+    candidates.push({
+      host: GOOGLE_TTS_HOST,
+      label: 'google',
+      url: `https://${GOOGLE_TTS_HOST}/translate_tts?client=gtx&ie=UTF-8&tl=en-US&q=${encoded}`,
+    });
+  }
+
+  if (!disabledHosts.has(YOUDAO_HOST)) {
+    candidates.push({
+      host: YOUDAO_HOST,
+      label: 'youdao',
+      url: `https://${YOUDAO_HOST}/dictvoice?audio=${encoded}&type=2`,
+    });
+  }
+
+  return candidates;
+}
+
+function getActiveDisabledHosts(): Set<string> {
+  const disabled = new Set<string>();
+  const now = Date.now();
+  for (const [host, until] of hostDisabledUntil.entries()) {
+    if (now < until) {
+      disabled.add(host);
+    } else {
+      hostDisabledUntil.delete(host);
+    }
+  }
+  return disabled;
+}
+
+function recordHostSuccess(host: string): void {
+  hostFailureCounts.delete(host);
+  hostDisabledUntil.delete(host);
+}
+
+function recordHostFailure(host: string, wordLower: string, isTimeout: boolean): void {
+  if (host === OXFORD_HOST && !isTimeout) {
+    oxfordMissingWords.add(wordLower);
+  }
+  const nextCount = (hostFailureCounts.get(host) ?? 0) + 1;
+  hostFailureCounts.set(host, nextCount);
+  const threshold = host === OXFORD_HOST ? 4 : 2;
+  if (isTimeout || nextCount >= threshold) {
+    hostDisabledUntil.set(host, Date.now() + HOST_COOLDOWN_MS);
+  }
 }
 
 export function getSpeechEnginePreference(): SpeechEnginePreference {
@@ -172,7 +277,7 @@ export function getSpeechEnginePreference(): SpeechEnginePreference {
   if (typeof window === 'undefined') return 'auto';
   try {
     const raw = window.localStorage.getItem(ENGINE_PREF_STORAGE_KEY);
-    if (raw === 'auto' || raw === 'offline' || raw === 'device') {
+    if (raw === 'auto' || raw === 'studio' || raw === 'device' || raw === 'offline') {
       cachedEnginePref = raw;
       return raw;
     }
@@ -187,6 +292,10 @@ export function setSpeechEnginePreference(pref: SpeechEnginePreference): void {
   if (pref === 'device') {
     nativeSpeechFailed = false;
     consecutiveSilentTimeouts = 0;
+  }
+  if (pref === 'studio' || pref === 'auto') {
+    hostFailureCounts.clear();
+    hostDisabledUntil.clear();
   }
   if (typeof window === 'undefined') return;
   try {
@@ -216,8 +325,7 @@ export function bytesToBase64(bytes: Uint8Array): string {
 
 /**
  * Parses an uncompressed 16-bit signed little-endian PCM RIFF/WAVE buffer into
- * normalized Float32 channel arrays so Web Audio can play it synchronously
- * without relying on asynchronous decodeAudioData on mobile WebKit/WebView.
+ * normalized Float32 channel arrays so Web Audio can play it synchronously.
  */
 export function parsePcm16Wav(bytes: Uint8Array): ParsedPcmWav | null {
   if (bytes.byteLength < 44) return null;
@@ -289,8 +397,7 @@ export function parsePcm16Wav(bytes: Uint8Array): ParsedPcmWav | null {
 }
 
 /**
- * Linearly resamples a mono PCM Float32Array to a target sample rate (used as
- * a safe fallback if a mobile AudioContext rejects 22050 Hz buffers).
+ * Linearly resamples a mono PCM Float32Array to a target sample rate.
  */
 export function resamplePcmChannel(
   samples: Float32Array,
@@ -466,6 +573,14 @@ function createInlineAudioElement(): HTMLAudioElement | null {
   el.setAttribute('playsinline', '');
   el.setAttribute('webkit-playsinline', '');
   el.setAttribute('x-webkit-airplay', 'deny');
+  el.setAttribute('referrerpolicy', 'no-referrer');
+  if ('referrerPolicy' in el) {
+    try {
+      (el as HTMLAudioElement & { referrerPolicy: string }).referrerPolicy = 'no-referrer';
+    } catch {
+      // ignore
+    }
+  }
   (el as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
   el.muted = false;
   el.volume = 1.0;
@@ -542,7 +657,6 @@ function scheduleStopIosUnmuteChannel(delayMs = 350): void {
 function primeSpeechAudioElementOnGesture(): void {
   if (!isMobileBrowser() || speechAudioElUnlocked || speechAudioElPriming) return;
   if (activeHtmlAudioSeq !== 0) return;
-  if (getSpeechEnginePreference() === 'device') return;
 
   const el = getSpeechAudioElement();
   if (!el) return;
@@ -570,10 +684,6 @@ function primeSpeechAudioElementOnGesture(): void {
   }
 }
 
-/**
- * Unlocks Web Audio synchronously inside a user tap. Handles both 'suspended'
- * and iOS 'interrupted' AudioContext states after switching apps or locking.
- */
 function unlockSharedAudioContext(emitSilentBuffer: boolean): AudioContext | null {
   setAudioSessionPlayback();
   const ctx = getSharedAudioContext();
@@ -604,9 +714,8 @@ function attachGestureUnlockListeners(): void {
   const onGesture = (event: Event) => {
     const ctxNeedsUnlock = !sharedAudioCtx || (sharedAudioCtx.state as string) !== 'running';
     if (ctxNeedsUnlock) {
-      unlockSharedAudioContext(getSpeechEnginePreference() !== 'device');
+      unlockSharedAudioContext(false);
     }
-    // Prime the fallback <audio> element on touchend/click (accepted by iOS Safari).
     if (
       (event.type === 'touchend' || event.type === 'click') &&
       isMobileBrowser() &&
@@ -628,7 +737,7 @@ function getLoadedOfflineTts(): OfflineTtsEngine | null {
 }
 
 function getBaseUrl(): string {
-  // Read import.meta.env.BASE_URL directly so Vite statically replaces it with the subpath (e.g. /Vocabulary_App_final/).
+  // Read import.meta.env.BASE_URL directly so Vite statically replaces it with the subpath.
   let raw = '/';
   try {
     raw = import.meta.env.BASE_URL || '/';
@@ -687,6 +796,13 @@ function ensureOfflineMeSpeak(): Promise<OfflineTtsEngine | null> {
   return meSpeakReadyPromise;
 }
 
+function clearOnlineCandidateTimer(): void {
+  if (onlineCandidateTimer) {
+    clearTimeout(onlineCandidateTimer);
+    onlineCandidateTimer = null;
+  }
+}
+
 function clearWebAudioCheckTimer(): void {
   if (webAudioCheckTimer) {
     clearTimeout(webAudioCheckTimer);
@@ -715,11 +831,12 @@ function stopBufferSourceOnly(): void {
   }
 }
 
-function stopOfflineAudio(keepIosUnmuteAlive = false): void {
-  stopBufferSourceOnly();
+function stopHtmlAudio(): void {
+  clearOnlineCandidateTimer();
   if (speechAudioEl && activeHtmlAudioSeq !== 0) {
     activeHtmlAudioSeq = 0;
     try {
+      speechAudioEl.onplaying = null;
       speechAudioEl.onended = null;
       speechAudioEl.onerror = null;
       speechAudioEl.pause();
@@ -727,16 +844,178 @@ function stopOfflineAudio(keepIosUnmuteAlive = false): void {
       // ignore
     }
   }
+}
+
+function stopAllPlayback(keepIosUnmuteAlive = false): void {
+  clearWatchdogTimer();
+  stopBufferSourceOnly();
+  stopHtmlAudio();
   if (!keepIosUnmuteAlive) {
     scheduleStopIosUnmuteChannel(150);
   }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function applyNaturalPlaybackRate(el: HTMLAudioElement, rate: number): void {
+  const safeRate = clampRate(rate);
+  try {
+    el.defaultPlaybackRate = safeRate;
+    el.playbackRate = safeRate;
+    const pitched = el as HTMLAudioElement & {
+      preservesPitch?: boolean;
+      webkitPreservesPitch?: boolean;
+      mozPreservesPitch?: boolean;
+    };
+    if ('preservesPitch' in pitched) pitched.preservesPitch = true;
+    if ('webkitPreservesPitch' in pitched) pitched.webkitPreservesPitch = true;
+    if ('mozPreservesPitch' in pitched) pitched.mozPreservesPitch = true;
+  } catch {
+    // ignore browsers without playbackRate tuning
+  }
+}
+
+/**
+ * Tier 1: Real human/studio MP3 playback over HTMLAudioElement.
+ * Bypasses the iPhone Ring/Silent switch natively on all iOS versions, sounds
+ * crisp and natural on every mobile & desktop browser, and falls through
+ * Oxford -> Google US TTS -> Youdao US -> Device Voice -> Offline fallback.
+ */
+function playOnlineStudioAudio(
+  cleanText: string,
+  rate: number,
+  currentSeq: number,
+  onEvent?: SpeechEventListener
+): boolean {
+  const el = getSpeechAudioElement();
+  if (!el) return false;
+
+  const candidates = buildOnlineAudioCandidates(
+    cleanText,
+    getActiveDisabledHosts(),
+    oxfordMissingWords
+  );
+  if (candidates.length === 0) return false;
+
+  const wordLower = cleanText.toLowerCase();
+  stopBufferSourceOnly();
+  stopIosUnmuteChannelNow();
+  setAudioSessionPlayback();
+
+  const fallbackToLocal = () => {
+    if (currentSeq !== speechPlaybackSeq) return;
+    stopHtmlAudio();
+    const hasNative =
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window &&
+      typeof SpeechSynthesisUtterance !== 'undefined';
+    if (hasNative && !nativeSpeechFailed) {
+      speakWithNativeSynthesis(cleanText, rate, currentSeq, true, onEvent);
+    } else {
+      playWithOfflineMeSpeak(cleanText, rate, currentSeq, false, onEvent);
+    }
+  };
+
+  const tryCandidate = (index: number) => {
+    if (currentSeq !== speechPlaybackSeq) return;
+    clearOnlineCandidateTimer();
+
+    const candidate = candidates[index];
+    if (!candidate) {
+      fallbackToLocal();
+      return;
+    }
+
+    let settled = false;
+    let startedPlaying = false;
+
+    const advance = (isTimeout: boolean) => {
+      if (settled || startedPlaying || currentSeq !== speechPlaybackSeq) return;
+      settled = true;
+      clearOnlineCandidateTimer();
+      el.onplaying = null;
+      el.onerror = null;
+      el.onended = null;
+      recordHostFailure(candidate.host, wordLower, isTimeout);
+      try {
+        el.pause();
+      } catch {
+        // ignore
+      }
+      tryCandidate(index + 1);
+    };
+
+    const markPlaying = () => {
+      if (startedPlaying || settled || currentSeq !== speechPlaybackSeq) return;
+      startedPlaying = true;
+      settled = true;
+      clearOnlineCandidateTimer();
+      recordHostSuccess(candidate.host);
+      speechAudioElUnlocked = true;
+      onEvent?.({
+        phase: 'playing',
+        engine: 'online-mp3',
+        transport: 'online-audio',
+        sourceHost: candidate.label,
+      });
+    };
+
+    activeHtmlAudioSeq = currentSeq;
+    el.muted = false;
+    el.volume = 1.0;
+    el.onplaying = markPlaying;
+    el.onended = () => {
+      if (currentSeq === speechPlaybackSeq && activeHtmlAudioSeq === currentSeq) {
+        activeHtmlAudioSeq = 0;
+        clearOnlineCandidateTimer();
+        onEvent?.({
+          phase: 'ended',
+          engine: 'online-mp3',
+          transport: 'online-audio',
+          sourceHost: candidate.label,
+        });
+      }
+    };
+    el.onerror = () => advance(false);
+
+    onlineCandidateTimer = setTimeout(() => advance(true), ONLINE_CANDIDATE_TIMEOUT_MS);
+
+    try {
+      el.src = candidate.url;
+      // Re-apply playbackRate AFTER assigning src because HTML5 resets it on load.
+      applyNaturalPlaybackRate(el, rate);
+      const p = el.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          if (currentSeq === speechPlaybackSeq && !settled) {
+            markPlaying();
+          }
+        }).catch(() => {
+          advance(false);
+        });
+      }
+    } catch {
+      advance(false);
+    }
+  };
+
+  onEvent?.({ phase: 'loading', engine: 'online-mp3', transport: 'online-audio' });
+  // Trigger Candidate #1 synchronously inside the user tap to satisfy iOS/Android autoplay rules.
+  tryCandidate(0);
+  return true;
 }
 
 function pcmWavToAudioBuffer(ctx: AudioContext, bytes: Uint8Array): AudioBuffer | null {
   const parsed = parsePcm16Wav(bytes);
   if (!parsed) return null;
 
-  // Compute gentle peak normalization toward 0.90 (capped at 1.8x) for clear phone speaker volume.
   let peak = 0;
   for (let c = 0; c < parsed.channels; c += 1) {
     const ch = parsed.channelData[c];
@@ -797,7 +1076,6 @@ function getOrCreateCachedBlobUrl(cacheKey: string, bytes: Uint8Array): string |
         const evictedUrl = blobUrlCache.get(oldestKey);
         blobUrlCache.delete(oldestKey);
         if (evictedUrl) {
-          // Delay revocation so an active/pending HTMLAudioElement fetch never hits ERR_FILE_NOT_FOUND.
           setTimeout(() => {
             try {
               URL.revokeObjectURL(evictedUrl);
@@ -815,7 +1093,7 @@ function getOrCreateCachedBlobUrl(cacheKey: string, bytes: Uint8Array): string |
   }
 }
 
-function tryPlayAudioSrc(
+function tryPlayOfflineAudioSrc(
   audio: HTMLAudioElement,
   src: string,
   seq: number,
@@ -832,6 +1110,7 @@ function tryPlayAudioSrc(
       activeHtmlAudioSeq = seq;
       audio.muted = false;
       audio.volume = 1.0;
+      audio.onplaying = null;
       audio.onended = () => {
         if (activeHtmlAudioSeq === seq) {
           activeHtmlAudioSeq = 0;
@@ -846,6 +1125,7 @@ function tryPlayAudioSrc(
         finish(false);
       };
       audio.src = src;
+      applyNaturalPlaybackRate(audio, 1.0);
       const playPromise = audio.play();
       if (!playPromise || typeof playPromise.then !== 'function') {
         speechAudioElUnlocked = true;
@@ -872,7 +1152,7 @@ function tryPlayAudioSrc(
   });
 }
 
-async function playViaHtmlAudio(
+async function playViaOfflineHtmlAudio(
   bytes: Uint8Array,
   seq: number,
   cacheKey: string,
@@ -881,16 +1161,14 @@ async function playViaHtmlAudio(
   const audio = getSpeechAudioElement();
   if (!audio || seq !== speechPlaybackSeq) return false;
 
-  // Prefer a cached Blob URL (avoids iOS Safari's data: URI size limit for WAV > ~50 KB).
   const blobUrl = getOrCreateCachedBlobUrl(cacheKey, bytes);
   if (blobUrl) {
-    const ok = await tryPlayAudioSrc(audio, blobUrl, seq, onEvent);
+    const ok = await tryPlayOfflineAudioSrc(audio, blobUrl, seq, onEvent);
     if (ok || seq !== speechPlaybackSeq) return ok;
   }
 
-  // Fallback to inline data: URI in environments restricting blob: media URLs.
   const dataUri = `data:audio/wav;base64,${bytesToBase64(bytes)}`;
-  return tryPlayAudioSrc(audio, dataUri, seq, onEvent);
+  return tryPlayOfflineAudioSrc(audio, dataUri, seq, onEvent);
 }
 
 function synthesizeWav(
@@ -936,12 +1214,12 @@ function playWithOfflineEngine(
       return;
     }
     const { bytes, cacheKey } = synthResult;
-    stopOfflineAudio(true);
+    stopAllPlayback(true);
     setAudioSessionPlayback();
 
     const triggerHtmlFallback = () => {
       if (seq !== speechPlaybackSeq) return;
-      void playViaHtmlAudio(bytes, seq, cacheKey, onEvent).then((ok) => {
+      void playViaOfflineHtmlAudio(bytes, seq, cacheKey, onEvent).then((ok) => {
         if (seq !== speechPlaybackSeq) return;
         if (ok) {
           onEvent?.({ phase: 'playing', engine: 'offline-mespeak', transport: 'html-audio' });
@@ -1007,11 +1285,8 @@ function playWithOfflineEngine(
         }
       };
 
-      // Start synchronously inside the tap stack for maximum iOS/Android reliability.
       src.start(0);
 
-      // Verify after a short window that AudioContext is running AND its clock advances
-      // (catches blocked resume AND the iOS WebKit post-call frozen-currentTime bug).
       const checkDelayMs = Math.min(280, Math.max(120, Math.round(durationMs * 0.6)));
       webAudioCheckTimer = setTimeout(() => {
         webAudioCheckTimer = null;
@@ -1054,7 +1329,6 @@ function playWithOfflineMeSpeak(
     return false;
   }
 
-  // Unlock audio channels synchronously during the tap while the 1.89 MB engine loads.
   unlockSharedAudioContext(true);
   startIosUnmuteChannel(OFFLINE_ENGINE_LOAD_TIMEOUT_MS + 1_500);
   onEvent?.({ phase: 'loading', engine: 'offline-mespeak' });
@@ -1077,6 +1351,9 @@ function playWithOfflineMeSpeak(
   return true;
 }
 
+/**
+ * Tier 2: Device's built-in natural voice (e.g. Samantha on iOS, Google US English on Android).
+ */
 function speakWithNativeSynthesis(
   cleanText: string,
   rate: number,
@@ -1160,7 +1437,6 @@ function speakWithNativeSynthesis(
       clearWatchdogTimer();
       if (currentSeq !== speechPlaybackSeq || fallbackTriggered) return;
       const elapsed = started ? nowMs() - startedAt : nowMs() - spokenAt;
-      // Detect WebKit/mobile instant silent drops (finishing a real word in < 40 ms).
       if (cleanText.length >= 3 && elapsed < 40) {
         consecutiveSilentTimeouts += 1;
         const disableNative =
@@ -1195,7 +1471,6 @@ function speakWithNativeSynthesis(
       triggerFallback(permanentlyUnavailable, voiceBroken);
     };
 
-    // Call speak() synchronously inside the tap handler to preserve user activation.
     synth.speak(utterance);
 
     const mobile = isMobileBrowser();
@@ -1232,7 +1507,12 @@ export function preloadOfflinePronunciation(): void {
   if (typeof window === 'undefined') return;
   attachVoicesListener();
   attachGestureUnlockListeners();
-  void ensureOfflineMeSpeak();
+  // Avoid downloading the 1.89 MB robotic fallback script on initial online mobile load.
+  // It is still precached by the PWA service worker and loaded lazily only if needed.
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (isOffline || getSpeechEnginePreference() === 'offline') {
+    void ensureOfflineMeSpeak();
+  }
 }
 
 export function isSpeechSupported(): boolean {
@@ -1245,13 +1525,12 @@ export function isSpeechSupported(): boolean {
 }
 
 /**
- * Pronounces an English word or phrase in American English (en-US).
- * On mobile (in 'auto' mode), plays synchronously via the bundled offline
- * meSpeak engine over Web Audio API + an iOS silent-switch MP3 unmute channel
- * (with frozen-clock detection and cached Blob/data <audio> fallback) so broken
- * OEM TTS engines and the iPhone mute switch cannot silence pronunciation.
- * On desktop (or when 'device' is selected), uses native speechSynthesis first
- * with automatic offline fallback.
+ * Pronounces an English word or phrase in natural American English (en-US).
+ * Priority order in 'auto' mode:
+ *   1. Real studio human MP3 audio (Oxford Dictionary -> Google US TTS -> Youdao US)
+ *      played via HTMLAudioElement (bypasses iOS Ring/Silent switch natively).
+ *   2. Device's built-in natural voice (Samantha / Google US English) when offline.
+ *   3. Bundled offline meSpeak engine only as a last resort when offline & no device voice.
  */
 export function speakEnglishWord(
   text: string,
@@ -1270,6 +1549,7 @@ export function speakEnglishWord(
 
   clearWatchdogTimer();
   clearWebAudioCheckTimer();
+  clearOnlineCandidateTimer();
   attachGestureUnlockListeners();
   setAudioSessionPlayback();
 
@@ -1279,11 +1559,11 @@ export function speakEnglishWord(
     getAmericanEnglishVoice();
   }
 
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
   const pref = getSpeechEnginePreference();
-  const mobile = isMobileBrowser();
-  const targetEngine = resolveSpeechEngine(pref, mobile, hasNativeSpeech, nativeSpeechFailed);
+  const targetEngine = resolveSpeechEngine(pref, isOnline, hasNativeSpeech, nativeSpeechFailed);
 
-  if (targetEngine === 'offline-mespeak') {
+  if (targetEngine === 'online-mp3') {
     if (hasNativeSpeech) {
       try {
         if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
@@ -1293,10 +1573,24 @@ export function speakEnglishWord(
         // ignore
       }
     }
+    const started = playOnlineStudioAudio(cleanText, rate, currentSeq, onEvent);
+    if (started) {
+      return {
+        supported: true,
+        usedFallbackVoice: false,
+        engine: 'online-mp3',
+        loading: true,
+        message: lang === 'fa' ? 'در حال پخش صدای استودیویی...' : 'Playing studio pronunciation...',
+      };
+    }
+  }
+
+  if (targetEngine === 'offline-mespeak') {
+    stopHtmlAudio();
     const isLoading = playWithOfflineMeSpeak(cleanText, rate, currentSeq, hasNativeSpeech, onEvent);
     return {
       supported: true,
-      usedFallbackVoice: pref === 'auto' && !mobile,
+      usedFallbackVoice: pref !== 'offline',
       engine: 'offline-mespeak',
       loading: isLoading,
       message: isLoading
@@ -1307,8 +1601,9 @@ export function speakEnglishWord(
     };
   }
 
-  stopOfflineAudio(false);
-  // Keep AudioContext awake without emitting a silent <audio> clip that might steal OS TTS focus.
+  stopBufferSourceOnly();
+  stopHtmlAudio();
+  stopIosUnmuteChannelNow();
   unlockSharedAudioContext(false);
   const startedNative = speakWithNativeSynthesis(cleanText, rate, currentSeq, true, onEvent);
   if (startedNative) {
@@ -1324,8 +1619,8 @@ export function speakEnglishWord(
     engine: 'offline-mespeak',
     message:
       lang === 'fa'
-        ? 'تلفظ با موتور آفلاین آمریکایی پخش شد.'
-        : 'Played using built-in offline American English engine.',
+        ? 'تلفظ با موتور آفلاین اضطراری پخش شد.'
+        : 'Played using built-in offline fallback engine.',
   };
 }
 

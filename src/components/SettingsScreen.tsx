@@ -319,7 +319,9 @@ export function SettingsScreen({
                 <div>
                   <div>{t(lang, 'pronunciationAudio')}</div>
                   <div className="text-xs text-slate-500 dark:text-slate-400">
-                    {lang === 'fa' ? '🇺🇸 انگلیسی آمریکایی (کاملاً آفلاین)' : '🇺🇸 American English (100% Offline)'}
+                    {lang === 'fa'
+                      ? '🇺🇸 انگلیسی آمریکایی (استودیویی طبیعی + آفلاین)'
+                      : '🇺🇸 American English (Studio Human + Offline)'}
                   </div>
                 </div>
               </div>
@@ -331,23 +333,51 @@ export function SettingsScreen({
                   const res = speakEnglishWord('Serendipity', 'us', settings.speechRate, lang, (ev) => {
                     if (ev.phase === 'loading') {
                       setAudioStatusNote(
-                        lang === 'fa' ? 'در حال آماده‌سازی صدای آفلاین...' : 'Preparing offline audio...'
+                        ev.engine === 'online-mp3'
+                          ? lang === 'fa'
+                            ? 'در حال پخش صدای استودیویی...'
+                            : 'Loading studio pronunciation...'
+                          : lang === 'fa'
+                          ? 'در حال آماده‌سازی صدای آفلاین...'
+                          : 'Preparing offline audio...'
                       );
                     } else if (ev.phase === 'playing') {
-                      setAudioStatusNote(
-                        ev.engine === 'offline-mespeak'
-                          ? lang === 'fa'
-                            ? 'پخش با موتور داخلی (آفلاین)'
-                            : 'Playing with built-in offline engine'
-                          : lang === 'fa'
-                          ? 'پخش با صدای سیستم دستگاه'
-                          : 'Playing with device voice'
-                      );
+                      if (ev.engine === 'online-mp3') {
+                        const sourceLabel =
+                          ev.sourceHost === 'oxford'
+                            ? lang === 'fa'
+                              ? 'آکسفورد'
+                              : 'Oxford'
+                            : ev.sourceHost === 'google'
+                            ? lang === 'fa'
+                              ? 'گوگل'
+                              : 'Google US'
+                            : lang === 'fa'
+                            ? 'استودیویی'
+                            : 'Studio HD';
+                        setAudioStatusNote(
+                          lang === 'fa'
+                            ? `پخش با صدای انسانی طبیعی (${sourceLabel})`
+                            : `Playing natural studio voice (${sourceLabel})`
+                        );
+                      } else if (ev.engine === 'speech-synthesis') {
+                        setAudioStatusNote(
+                          lang === 'fa'
+                            ? 'پخش با صدای سیستم دستگاه'
+                            : 'Playing with device voice'
+                        );
+                      } else {
+                        setAudioStatusNote(
+                          lang === 'fa'
+                            ? 'پخش با موتور آفلاین اضطراری (رباتیک)'
+                            : 'Playing with offline fallback engine'
+                        );
+                      }
                     } else if (ev.phase === 'failed') {
                       setAudioStatusNote(
                         lang === 'fa'
-                          ? 'پخش نشد؛ موتور را روی «داخلی آفلاین» بگذارید و دوباره بزنید.'
-                          : 'Could not play; switch to Built-in Offline and retry.'
+                          ? 'پخش نشد؛ اینترنت را بررسی کنید یا موتور «صدای سیستم دستگاه» را امتحان کنید.'
+                          : 'Could not play; check internet or try Device System Voice.'
                       );
                     }
                   });
@@ -386,13 +416,16 @@ export function SettingsScreen({
                 className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#131C35] border border-slate-200 dark:border-white/[0.1] text-xs"
               >
                 <option value="auto">
-                  {lang === 'fa' ? 'خودکار (پیشنهادی)' : 'Auto (Recommended)'}
+                  {lang === 'fa' ? 'خودکار (صدای طبیعی استودیویی)' : 'Auto (Studio Human Voice)'}
                 </option>
-                <option value="offline">
-                  {lang === 'fa' ? 'داخلی آفلاین (تضمینی)' : 'Built-in Offline (Reliable)'}
+                <option value="studio">
+                  {lang === 'fa' ? 'فقط صدای استودیویی آنلاین (واضح)' : 'Studio Online Voice (HD)'}
                 </option>
                 <option value="device">
-                  {lang === 'fa' ? 'صدای سیستم (طبیعی‌تر)' : 'Device Voice (Natural)'}
+                  {lang === 'fa' ? 'صدای سیستم دستگاه (آفلاین)' : 'Device System Voice'}
+                </option>
+                <option value="offline">
+                  {lang === 'fa' ? 'موتور آفلاین اضطراری (رباتیک)' : 'Offline Fallback (Robotic)'}
                 </option>
               </select>
             </div>
