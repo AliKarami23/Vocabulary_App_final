@@ -10,7 +10,7 @@ import { exportVocabularyToCSV, exportVocabularyToJSON, importVocabularyFromText
 import type { ReviewLog } from './types';
 
 import { createInitialState, extractCompactPayload, hydrateCompactPayload } from '../services/storage';
-import { selectAmericanEnglishVoice } from '../services/audioService';
+import { bytesToBase64, parsePcm16Wav, selectAmericanEnglishVoice } from '../services/audioService';
 
 test('seed dataset provides >= 10,000 distinct American English words in a single unified bank', () => {
   const words = createSeedVocabulary();
@@ -227,4 +227,39 @@ test('Voice selector prefers local en-US voices over remote/network voices and n
     selectAmericanEnglishVoice([{ name: 'Moira', lang: 'en-CA', localService: true }, voices[3]], false)?.name,
     'Moira'
   );
+});
+
+test('PCM WAV parser and chunked base64 encoder handle standard 16-bit mono WAV and reject invalid headers', () => {
+  const wav = new Uint8Array(44 + 4);
+  const view = new DataView(wav.buffer);
+  wav.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+  view.setUint32(4, 40, true);
+  wav.set([0x57, 0x41, 0x56, 0x45], 8); // WAVE
+  wav.set([0x66, 0x6d, 0x74, 0x20], 12); // fmt
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, 22050, true);
+  view.setUint32(28, 44100, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  wav.set([0x64, 0x61, 0x74, 0x61], 36); // data
+  view.setUint32(40, 4, true);
+  view.setInt16(44, 16384, true);
+  view.setInt16(46, -16384, true);
+
+  const parsed = parsePcm16Wav(wav);
+  assert.ok(parsed);
+  assert.equal(parsed.channels, 1);
+  assert.equal(parsed.sampleRate, 22050);
+  assert.equal(parsed.frameCount, 2);
+  assert.equal(parsed.channelData[0][0], 0.5);
+  assert.equal(parsed.channelData[0][1], -0.5);
+
+  assert.equal(parsePcm16Wav(new Uint8Array([1, 2, 3, 4])), null);
+
+  // Verify base64 encoding across multiple chunks matches Node Buffer
+  const big = new Uint8Array(40_000);
+  for (let i = 0; i < big.length; i += 1) big[i] = i & 0xff;
+  assert.equal(bytesToBase64(big), Buffer.from(big).toString('base64'));
 });

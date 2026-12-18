@@ -46,6 +46,7 @@ jobs:
 
       - name: Build production PWA for GitHub Pages
         env:
+          NODE_ENV: production
           VITE_BASE_PATH: /${{ github.event.repository.name }}/
           VITE_STATIC_HOST: 'true'
         run: npm run build
