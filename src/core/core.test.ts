@@ -10,7 +10,14 @@ import { exportVocabularyToCSV, exportVocabularyToJSON, importVocabularyFromText
 import type { ReviewLog } from './types';
 
 import { createInitialState, extractCompactPayload, hydrateCompactPayload } from '../services/storage';
-import { bytesToBase64, parsePcm16Wav, selectAmericanEnglishVoice } from '../services/audioService';
+import {
+  bytesToBase64,
+  parsePcm16Wav,
+  resamplePcmChannel,
+  resolveSpeechEngine,
+  selectAmericanEnglishVoice,
+  SILENT_MP3_DATA_URI,
+} from '../services/audioService';
 
 test('seed dataset provides >= 10,000 distinct American English words in a single unified bank', () => {
   const words = createSeedVocabulary();
@@ -262,4 +269,30 @@ test('PCM WAV parser and chunked base64 encoder handle standard 16-bit mono WAV 
   const big = new Uint8Array(40_000);
   for (let i = 0; i < big.length; i += 1) big[i] = i & 0xff;
   assert.equal(bytesToBase64(big), Buffer.from(big).toString('base64'));
+});
+
+test('Speech engine resolver, PCM resampler, and silent MP3 unmute payload are valid', () => {
+  // Mobile auto defaults straight to built-in offline engine to avoid silent OS TTS
+  assert.equal(resolveSpeechEngine('auto', true, true, false), 'offline-mespeak');
+  // Desktop auto keeps natural native voice unless it failed
+  assert.equal(resolveSpeechEngine('auto', false, true, false), 'speech-synthesis');
+  assert.equal(resolveSpeechEngine('auto', false, true, true), 'offline-mespeak');
+  // Explicit overrides
+  assert.equal(resolveSpeechEngine('offline', false, true, false), 'offline-mespeak');
+  assert.equal(resolveSpeechEngine('device', true, true, false), 'speech-synthesis');
+  assert.equal(resolveSpeechEngine('device', true, false, false), 'offline-mespeak');
+
+  // Linear PCM resampler 22050 -> 44100
+  const up = resamplePcmChannel(new Float32Array([0, 1, 0]), 22050, 44100);
+  assert.equal(up.length, 6);
+  assert.equal(up[0], 0);
+  assert.ok(Math.abs(up[1] - 0.5) < 1e-6);
+  assert.equal(up[2], 1);
+
+  // Silent MP3 data URI decodes to exact MPEG-1 Layer III frame bytes (0xFF 0xFB)
+  assert.ok(SILENT_MP3_DATA_URI.startsWith('data:audio/mpeg;base64,'));
+  const raw = Buffer.from(SILENT_MP3_DATA_URI.slice('data:audio/mpeg;base64,'.length), 'base64');
+  assert.equal(raw.length, 1149);
+  assert.equal(raw[0], 0xff);
+  assert.equal(raw[1], 0xfb);
 });

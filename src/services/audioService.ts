@@ -1,11 +1,23 @@
 import type { AccentPreference, InterfaceLanguage } from '../core/types';
 
+export type SpeechEnginePreference = 'auto' | 'offline' | 'device';
+export type SpeechEngineUsed = 'speech-synthesis' | 'offline-mespeak' | 'unavailable';
+
 export interface PronunciationStatus {
   supported: boolean;
   usedFallbackVoice: boolean;
-  engine: 'speech-synthesis' | 'offline-mespeak' | 'unavailable';
+  engine: SpeechEngineUsed;
+  loading?: boolean;
   message?: string;
 }
+
+export interface SpeechPlaybackEvent {
+  phase: 'loading' | 'playing' | 'ended' | 'failed';
+  engine: SpeechEngineUsed;
+  transport?: 'webaudio' | 'html-audio' | 'speech-synthesis';
+}
+
+export type SpeechEventListener = (event: SpeechPlaybackEvent) => void;
 
 export interface VoiceLike {
   name: string;
@@ -25,30 +37,49 @@ type OfflineTtsEngine = {
   synthAmericanWav: (text: string, speedWpm?: number) => number[] | Uint8Array | null;
 };
 
+const ENGINE_PREF_STORAGE_KEY = 'luminalex_speech_engine';
 const NATURAL_VOICE_RE =
   /samantha|nicky|aaron|ava|allison|alex|zoe|siri|natural|neural|aria|jenny|guy|enhanced|premium|google us/i;
 const NETWORK_VOICE_RE = /\b(network|remote|online)\b|-(network|remote|online)\b/i;
 const MAX_WAV_CACHE_ENTRIES = 20;
+const MAX_BLOB_URL_CACHE_ENTRIES = 10;
+const BLOB_REVOKE_DELAY_MS = 30_000;
+const OFFLINE_ENGINE_LOAD_TIMEOUT_MS = 8_000;
+
+/**
+ * Valid 0.287s 44.1 kHz mono 32 kbps MPEG-1 Layer III silent audio (1,149 bytes).
+ * Playing this via an unmuted <audio loop playsinline> element while Web Audio
+ * speaks switches iOS AVAudioSession to the playback category so pronunciation
+ * bypasses the physical Ring/Silent switch on all iOS versions (including iOS
+ * Chrome/WKWebView and iOS < 16.4 where navigator.audioSession is absent).
+ */
+export const SILENT_MP3_DATA_URI =
+  'data:audio/mpeg;base64,//sQxAADwAABpAAAACAAADSAAAAETEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xLEKYPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xDEU4PAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EsR9A8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EMSnA8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sSxNCDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//sQxNYDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/+xLE1YPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/+xDE1gPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/7EsTVg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/7EMTWA8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV';
 
 let activeUtterance: SpeechSynthesisUtterance | null = null;
 let cachedVoices: SpeechSynthesisVoice[] = [];
 let voicesListenerAttached = false;
 let gestureUnlockAttached = false;
+let visibilityListenerAttached = false;
 let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
-let sharedAudioEl: HTMLAudioElement | null = null;
+let webAudioCheckTimer: ReturnType<typeof setTimeout> | null = null;
+let unmuteStopTimer: ReturnType<typeof setTimeout> | null = null;
+let speechAudioEl: HTMLAudioElement | null = null;
+let iosUnmuteEl: HTMLAudioElement | null = null;
+let speechAudioElUnlocked = false;
+let speechAudioElPriming = false;
 let sharedAudioCtx: AudioContext | null = null;
 let audioCtxUnlocked = false;
-let audioElUnlocked = false;
-let audioElPriming = false;
 let activeBufferSource: AudioBufferSourceNode | null = null;
 let activeHtmlAudioSeq = 0;
 let meSpeakReadyPromise: Promise<OfflineTtsEngine | null> | null = null;
 let speechPlaybackSeq = 0;
 let nativeSpeechFailed = false;
 let consecutiveSilentTimeouts = 0;
-let cachedSilentWavDataUri: string | null = null;
+let cachedEnginePref: SpeechEnginePreference | null = null;
 const failedVoiceIds = new Set<string>();
 const wavCache = new Map<string, Uint8Array>();
+const blobUrlCache = new Map<string, string>();
 
 function normalizeLangTag(lang: string | undefined): string {
   return (lang ?? '').trim().toLowerCase().replace(/_/g, '-');
@@ -86,28 +117,88 @@ function nowMs(): number {
     : Date.now();
 }
 
-function isMobileBrowser(): boolean {
+export function isIOSBrowser(): boolean {
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent || '';
   return (
-    /Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
+    /iPhone|iPad|iPod|CriOS|FxiOS|EdgiOS/i.test(ua) ||
     (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints ?? 0) > 1)
   );
 }
 
-function isIOSBrowser(): boolean {
+export function isMobileBrowser(): boolean {
   if (typeof navigator === 'undefined') return false;
+  if (isIOSBrowser()) return true;
   const ua = navigator.userAgent || '';
-  return (
-    /iPhone|iPad|iPod/i.test(ua) ||
-    (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints ?? 0) > 1)
-  );
+  if (/Android|Mobile|SamsungBrowser|Instagram|FBAN|FBAV|Telegram/i.test(ua)) {
+    return true;
+  }
+  if (
+    (navigator.maxTouchPoints ?? 0) > 0 &&
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Pure engine resolver.
+ * - 'offline' always selects the bundled deterministic meSpeak engine.
+ * - 'device' prefers native speechSynthesis when available.
+ * - 'auto' selects the bundled offline engine on mobile (where native
+ *   speechSynthesis frequently emits onstart/onend silently due to missing
+ *   voice packs, OEM TTS engines, or the iPhone hardware mute switch), and
+ *   prefers the natural native voice on desktop.
+ */
+export function resolveSpeechEngine(
+  preference: SpeechEnginePreference,
+  mobile: boolean,
+  hasNativeSpeech: boolean,
+  nativeFailed: boolean
+): 'speech-synthesis' | 'offline-mespeak' {
+  if (preference === 'offline') return 'offline-mespeak';
+  if (preference === 'device') {
+    return hasNativeSpeech ? 'speech-synthesis' : 'offline-mespeak';
+  }
+  if (mobile) return 'offline-mespeak';
+  return hasNativeSpeech && !nativeFailed ? 'speech-synthesis' : 'offline-mespeak';
+}
+
+export function getSpeechEnginePreference(): SpeechEnginePreference {
+  if (cachedEnginePref) return cachedEnginePref;
+  if (typeof window === 'undefined') return 'auto';
+  try {
+    const raw = window.localStorage.getItem(ENGINE_PREF_STORAGE_KEY);
+    if (raw === 'auto' || raw === 'offline' || raw === 'device') {
+      cachedEnginePref = raw;
+      return raw;
+    }
+  } catch {
+    // ignore storage errors in restricted browsing modes
+  }
+  return 'auto';
+}
+
+export function setSpeechEnginePreference(pref: SpeechEnginePreference): void {
+  cachedEnginePref = pref;
+  if (pref === 'device') {
+    nativeSpeechFailed = false;
+    consecutiveSilentTimeouts = 0;
+  }
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(ENGINE_PREF_STORAGE_KEY, pref);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 /**
  * Encodes raw bytes to base64 in fixed chunks so large buffers never overflow
- * the JS argument stack (replaces blob: URLs to avoid ERR_FILE_NOT_FOUND and
- * iOS PWA blob media fetch failures).
+ * the JS argument stack.
  */
 export function bytesToBase64(bytes: Uint8Array): string {
   const chunkSize = 0x4000;
@@ -197,25 +288,30 @@ export function parsePcm16Wav(bytes: Uint8Array): ParsedPcmWav | null {
   return { channels, sampleRate, frameCount, channelData };
 }
 
-function getSilentWavDataUri(): string {
-  if (cachedSilentWavDataUri) return cachedSilentWavDataUri;
-  const b = new Uint8Array(46);
-  const v = new DataView(b.buffer);
-  b.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
-  v.setUint32(4, 38, true);
-  b.set([0x57, 0x41, 0x56, 0x45], 8); // WAVE
-  b.set([0x66, 0x6d, 0x74, 0x20], 12); // fmt
-  v.setUint32(16, 16, true);
-  v.setUint16(20, 1, true);
-  v.setUint16(22, 1, true);
-  v.setUint32(24, 22050, true);
-  v.setUint32(28, 44100, true);
-  v.setUint16(32, 2, true);
-  v.setUint16(34, 16, true);
-  b.set([0x64, 0x61, 0x74, 0x61], 36); // data
-  v.setUint32(40, 2, true);
-  cachedSilentWavDataUri = `data:audio/wav;base64,${bytesToBase64(b)}`;
-  return cachedSilentWavDataUri;
+/**
+ * Linearly resamples a mono PCM Float32Array to a target sample rate (used as
+ * a safe fallback if a mobile AudioContext rejects 22050 Hz buffers).
+ */
+export function resamplePcmChannel(
+  samples: Float32Array,
+  srcRate: number,
+  dstRate: number
+): Float32Array {
+  if (samples.length === 0 || srcRate <= 0 || dstRate <= 0 || srcRate === dstRate) {
+    return new Float32Array(samples);
+  }
+  const ratio = srcRate / dstRate;
+  const outLen = Math.max(1, Math.round(samples.length / ratio));
+  const out = new Float32Array(outLen);
+  const lastIdx = samples.length - 1;
+  for (let i = 0; i < outLen; i += 1) {
+    const srcPos = i * ratio;
+    const lo = Math.floor(srcPos);
+    const hi = Math.min(lastIdx, lo + 1);
+    const frac = srcPos - lo;
+    out[i] = samples[lo] + (samples[hi] - samples[lo]) * frac;
+  }
+  return out;
 }
 
 /**
@@ -252,6 +348,18 @@ export function selectAmericanEnglishVoice<T extends VoiceLike>(
   return null;
 }
 
+function setAudioSessionPlayback(): void {
+  if (typeof navigator === 'undefined') return;
+  try {
+    const nav = navigator as Navigator & { audioSession?: { type?: string } };
+    if (nav.audioSession && nav.audioSession.type !== 'playback') {
+      nav.audioSession.type = 'playback';
+    }
+  } catch {
+    // Ignore browsers without AudioSession API
+  }
+}
+
 function attachVoicesListener(): void {
   if (typeof window === 'undefined' || !('speechSynthesis' in window) || voicesListenerAttached) return;
   voicesListenerAttached = true;
@@ -269,6 +377,18 @@ function attachVoicesListener(): void {
   };
   refresh();
   window.speechSynthesis.addEventListener?.('voiceschanged', refresh);
+}
+
+function attachVisibilityListener(): void {
+  if (typeof document === 'undefined' || visibilityListenerAttached) return;
+  visibilityListenerAttached = true;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      stopIosUnmuteChannelNow();
+    } else if (sharedAudioCtx && (sharedAudioCtx.state as string) !== 'running') {
+      audioCtxUnlocked = false;
+    }
+  });
 }
 
 function getAmericanEnglishVoice(): { voice: SpeechSynthesisVoice | null; totalVoices: number } {
@@ -326,100 +446,173 @@ function getSharedAudioContext(): AudioContext | null {
   }
 }
 
-function getSharedAudioElement(): HTMLAudioElement | null {
-  if (typeof Audio === 'undefined') return null;
-  if (!sharedAudioEl) {
-    const el = new Audio();
-    el.preload = 'auto';
-    el.setAttribute('playsinline', '');
-    (el as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
-    el.muted = false;
-    el.volume = 1.0;
-    sharedAudioEl = el;
+function discardSharedAudioContext(): void {
+  const ctx = sharedAudioCtx;
+  sharedAudioCtx = null;
+  audioCtxUnlocked = false;
+  if (ctx && ctx.state !== 'closed') {
+    try {
+      void ctx.close().catch(() => {});
+    } catch {
+      // ignore
+    }
   }
-  return sharedAudioEl;
 }
 
-function primeSharedAudioElementOnGesture(): void {
-  if (!isMobileBrowser() || audioElUnlocked || audioElPriming) return;
-  if (activeHtmlAudioSeq !== 0) return;
-  if (typeof window !== 'undefined' && window.speechSynthesis?.speaking) return;
+function createInlineAudioElement(): HTMLAudioElement | null {
+  if (typeof Audio === 'undefined') return null;
+  const el = new Audio();
+  el.preload = 'auto';
+  el.setAttribute('playsinline', '');
+  el.setAttribute('webkit-playsinline', '');
+  el.setAttribute('x-webkit-airplay', 'deny');
+  (el as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+  el.muted = false;
+  el.volume = 1.0;
+  return el;
+}
 
-  const el = getSharedAudioElement();
+function getSpeechAudioElement(): HTMLAudioElement | null {
+  if (!speechAudioEl) {
+    speechAudioEl = createInlineAudioElement();
+  }
+  return speechAudioEl;
+}
+
+function getIosUnmuteElement(): HTMLAudioElement | null {
+  if (!iosUnmuteEl) {
+    const el = createInlineAudioElement();
+    if (!el) return null;
+    el.loop = true;
+    el.src = SILENT_MP3_DATA_URI;
+    iosUnmuteEl = el;
+  }
+  return iosUnmuteEl;
+}
+
+function clearUnmuteStopTimer(): void {
+  if (unmuteStopTimer) {
+    clearTimeout(unmuteStopTimer);
+    unmuteStopTimer = null;
+  }
+}
+
+function startIosUnmuteChannel(maxHoldMs = 4_000): void {
+  if (!isIOSBrowser()) return;
+  const el = getIosUnmuteElement();
   if (!el) return;
-  audioElPriming = true;
+  clearUnmuteStopTimer();
+  try {
+    if (el.paused) {
+      el.muted = false;
+      el.volume = 1.0;
+      const p = el.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {});
+      }
+    }
+  } catch {
+    // ignore outside user gesture
+  }
+  scheduleStopIosUnmuteChannel(maxHoldMs);
+}
+
+function stopIosUnmuteChannelNow(): void {
+  clearUnmuteStopTimer();
+  if (iosUnmuteEl && !iosUnmuteEl.paused) {
+    try {
+      iosUnmuteEl.pause();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function scheduleStopIosUnmuteChannel(delayMs = 350): void {
+  clearUnmuteStopTimer();
+  if (!iosUnmuteEl) return;
+  unmuteStopTimer = setTimeout(() => {
+    unmuteStopTimer = null;
+    if (!activeBufferSource && activeHtmlAudioSeq === 0) {
+      stopIosUnmuteChannelNow();
+    }
+  }, delayMs);
+}
+
+function primeSpeechAudioElementOnGesture(): void {
+  if (!isMobileBrowser() || speechAudioElUnlocked || speechAudioElPriming) return;
+  if (activeHtmlAudioSeq !== 0) return;
+  if (getSpeechEnginePreference() === 'device') return;
+
+  const el = getSpeechAudioElement();
+  if (!el) return;
+  speechAudioElPriming = true;
   const seqAtStart = speechPlaybackSeq;
   try {
-    el.src = getSilentWavDataUri();
+    el.src = SILENT_MP3_DATA_URI;
     const p = el.play();
     if (p && typeof p.then === 'function') {
       p.then(() => {
-        audioElPriming = false;
-        audioElUnlocked = true;
+        speechAudioElPriming = false;
+        speechAudioElUnlocked = true;
         if (speechPlaybackSeq === seqAtStart && activeHtmlAudioSeq === 0) {
           el.pause();
         }
       }).catch(() => {
-        audioElPriming = false;
+        speechAudioElPriming = false;
       });
     } else {
-      audioElPriming = false;
-      audioElUnlocked = true;
+      speechAudioElPriming = false;
+      speechAudioElUnlocked = true;
     }
   } catch {
-    audioElPriming = false;
+    speechAudioElPriming = false;
   }
 }
 
 /**
- * Unlocks Web Audio (and on passive mobile gestures, the shared <audio> element)
- * synchronously inside a user tap. Handles both 'suspended' and iOS 'interrupted'
- * AudioContext states after switching apps or locking the screen.
+ * Unlocks Web Audio synchronously inside a user tap. Handles both 'suspended'
+ * and iOS 'interrupted' AudioContext states after switching apps or locking.
  */
-function unlockAudioForMobile(allowHtmlPrime = false): void {
-  if (typeof window === 'undefined') return;
+function unlockSharedAudioContext(emitSilentBuffer: boolean): AudioContext | null {
+  setAudioSessionPlayback();
+  const ctx = getSharedAudioContext();
+  if (!ctx) return null;
   try {
-    const nav = navigator as Navigator & { audioSession?: { type?: string } };
-    if (nav.audioSession && nav.audioSession.type !== 'playback') {
-      nav.audioSession.type = 'playback';
+    const state = ctx.state as string;
+    if (state !== 'running') {
+      void ctx.resume().catch(() => {});
+    }
+    if (emitSilentBuffer && (!audioCtxUnlocked || state !== 'running')) {
+      const silent = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = silent;
+      src.connect(ctx.destination);
+      src.start(0);
+      audioCtxUnlocked = true;
     }
   } catch {
-    // Ignore browsers without AudioSession API
+    // Ignore autoplay errors outside a user gesture
   }
-
-  const ctx = getSharedAudioContext();
-  if (ctx) {
-    try {
-      const state = ctx.state as string;
-      if (state !== 'running') {
-        void ctx.resume().catch(() => {});
-      }
-      if (!audioCtxUnlocked || state !== 'running') {
-        const silent = ctx.createBuffer(1, 1, 22050);
-        const src = ctx.createBufferSource();
-        src.buffer = silent;
-        src.connect(ctx.destination);
-        src.start(0);
-        audioCtxUnlocked = true;
-      }
-    } catch {
-      // Ignore autoplay errors outside a user gesture
-    }
-  }
-
-  if (allowHtmlPrime) {
-    primeSharedAudioElementOnGesture();
-  }
+  return ctx;
 }
 
 function attachGestureUnlockListeners(): void {
   if (typeof document === 'undefined' || gestureUnlockAttached) return;
   gestureUnlockAttached = true;
-  const onGesture = () => {
+  attachVisibilityListener();
+  const onGesture = (event: Event) => {
     const ctxNeedsUnlock = !sharedAudioCtx || (sharedAudioCtx.state as string) !== 'running';
-    const elNeedsPrime = isMobileBrowser() && !audioElUnlocked;
-    if (ctxNeedsUnlock || elNeedsPrime) {
-      unlockAudioForMobile(elNeedsPrime);
+    if (ctxNeedsUnlock) {
+      unlockSharedAudioContext(getSpeechEnginePreference() !== 'device');
+    }
+    // Prime the fallback <audio> element on touchend/click (accepted by iOS Safari).
+    if (
+      (event.type === 'touchend' || event.type === 'click') &&
+      isMobileBrowser() &&
+      !speechAudioElUnlocked
+    ) {
+      primeSpeechAudioElementOnGesture();
     }
   };
   document.addEventListener('touchstart', onGesture, { capture: true, passive: true });
@@ -494,7 +687,22 @@ function ensureOfflineMeSpeak(): Promise<OfflineTtsEngine | null> {
   return meSpeakReadyPromise;
 }
 
-function stopOfflineAudio(): void {
+function clearWebAudioCheckTimer(): void {
+  if (webAudioCheckTimer) {
+    clearTimeout(webAudioCheckTimer);
+    webAudioCheckTimer = null;
+  }
+}
+
+function clearWatchdogTimer(): void {
+  if (watchdogTimer) {
+    clearTimeout(watchdogTimer);
+    watchdogTimer = null;
+  }
+}
+
+function stopBufferSourceOnly(): void {
+  clearWebAudioCheckTimer();
   if (activeBufferSource) {
     try {
       activeBufferSource.onended = null;
@@ -505,152 +713,195 @@ function stopOfflineAudio(): void {
     }
     activeBufferSource = null;
   }
-  if (sharedAudioEl && activeHtmlAudioSeq !== 0) {
+}
+
+function stopOfflineAudio(keepIosUnmuteAlive = false): void {
+  stopBufferSourceOnly();
+  if (speechAudioEl && activeHtmlAudioSeq !== 0) {
     activeHtmlAudioSeq = 0;
     try {
-      sharedAudioEl.onended = null;
-      sharedAudioEl.pause();
+      speechAudioEl.onended = null;
+      speechAudioEl.onerror = null;
+      speechAudioEl.pause();
     } catch {
       // ignore
     }
   }
-}
-
-function startAudioBuffer(ctx: AudioContext, decoded: AudioBuffer): boolean {
-  try {
-    const src = ctx.createBufferSource();
-    src.buffer = decoded;
-    src.connect(ctx.destination);
-    activeBufferSource = src;
-    src.onended = () => {
-      try {
-        src.disconnect();
-      } catch {
-        // ignore
-      }
-      if (activeBufferSource === src) {
-        activeBufferSource = null;
-      }
-    };
-    src.start(0);
-    return true;
-  } catch {
-    return false;
+  if (!keepIosUnmuteAlive) {
+    scheduleStopIosUnmuteChannel(150);
   }
-}
-
-function decodeAudioCompat(ctx: AudioContext, buffer: ArrayBuffer): Promise<AudioBuffer> {
-  return new Promise<AudioBuffer>((resolve, reject) => {
-    let done = false;
-    const onOk = (decoded: AudioBuffer) => {
-      if (done) return;
-      done = true;
-      resolve(decoded);
-    };
-    const onErr = (err: unknown) => {
-      if (done) return;
-      done = true;
-      reject(err);
-    };
-    try {
-      const maybePromise = ctx.decodeAudioData(buffer.slice(0), onOk, onErr);
-      if (maybePromise && typeof maybePromise.then === 'function') {
-        maybePromise.then(onOk, onErr);
-      }
-    } catch (err) {
-      onErr(err);
-    }
-  });
 }
 
 function pcmWavToAudioBuffer(ctx: AudioContext, bytes: Uint8Array): AudioBuffer | null {
   const parsed = parsePcm16Wav(bytes);
   if (!parsed) return null;
+
+  // Compute gentle peak normalization toward 0.90 (capped at 1.8x) for clear phone speaker volume.
+  let peak = 0;
+  for (let c = 0; c < parsed.channels; c += 1) {
+    const ch = parsed.channelData[c];
+    for (let i = 0; i < ch.length; i += 1) {
+      const a = Math.abs(ch[i]);
+      if (a > peak) peak = a;
+    }
+  }
+  const gain = peak > 0.02 ? Math.min(1.8, 0.9 / peak) : 1.0;
+
+  const fillBuffer = (targetRate: number, resample: boolean): AudioBuffer | null => {
+    try {
+      const channelsOut = resample
+        ? parsed.channelData.map((ch) => resamplePcmChannel(ch, parsed.sampleRate, targetRate))
+        : parsed.channelData;
+      const frameCount = channelsOut[0]?.length ?? 0;
+      if (frameCount <= 0) return null;
+      const audioBuf = ctx.createBuffer(parsed.channels, frameCount, targetRate);
+      for (let c = 0; c < parsed.channels; c += 1) {
+        const src = channelsOut[c];
+        const dst = audioBuf.getChannelData(c);
+        if (gain === 1.0) {
+          dst.set(src);
+        } else {
+          for (let i = 0; i < frameCount; i += 1) {
+            const v = src[i] * gain;
+            dst[i] = v > 1 ? 1 : v < -1 ? -1 : v;
+          }
+        }
+      }
+      return audioBuf;
+    } catch {
+      return null;
+    }
+  };
+
+  return (
+    fillBuffer(parsed.sampleRate, false) ||
+    (ctx.sampleRate && ctx.sampleRate !== parsed.sampleRate
+      ? fillBuffer(ctx.sampleRate, true)
+      : null)
+  );
+}
+
+function getOrCreateCachedBlobUrl(cacheKey: string, bytes: Uint8Array): string | null {
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function' || typeof Blob === 'undefined') {
+    return null;
+  }
+  const existing = blobUrlCache.get(cacheKey);
+  if (existing) return existing;
   try {
-    const audioBuf = ctx.createBuffer(parsed.channels, parsed.frameCount, parsed.sampleRate);
-    for (let c = 0; c < parsed.channels; c += 1) {
-      if (typeof audioBuf.getChannelData === 'function') {
-        audioBuf.getChannelData(c).set(parsed.channelData[c]);
-      } else {
-        return null;
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const url = URL.createObjectURL(new Blob([copy], { type: 'audio/wav' }));
+    if (blobUrlCache.size >= MAX_BLOB_URL_CACHE_ENTRIES) {
+      const oldestKey = blobUrlCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        const evictedUrl = blobUrlCache.get(oldestKey);
+        blobUrlCache.delete(oldestKey);
+        if (evictedUrl) {
+          // Delay revocation so an active/pending HTMLAudioElement fetch never hits ERR_FILE_NOT_FOUND.
+          setTimeout(() => {
+            try {
+              URL.revokeObjectURL(evictedUrl);
+            } catch {
+              // ignore
+            }
+          }, BLOB_REVOKE_DELAY_MS);
+        }
       }
     }
-    return audioBuf;
+    blobUrlCache.set(cacheKey, url);
+    return url;
   } catch {
     return null;
   }
 }
 
-async function playViaWebAudio(bytes: Uint8Array, seq: number): Promise<boolean> {
-  const ctx = getSharedAudioContext();
-  if (!ctx) return false;
-  try {
-    if ((ctx.state as string) !== 'running') {
-      await Promise.race([
-        ctx.resume().catch(() => {}),
-        new Promise<void>((resolve) => setTimeout(resolve, 250)),
-      ]);
-    }
-    if (seq !== speechPlaybackSeq || (ctx.state as string) !== 'running') return false;
-
-    const syncBuf = pcmWavToAudioBuffer(ctx, bytes);
-    if (syncBuf) {
-      return startAudioBuffer(ctx, syncBuf);
-    }
-
-    const copy = new Uint8Array(bytes.byteLength);
-    copy.set(bytes);
-    const decoded = await decodeAudioCompat(ctx, copy.buffer);
-    if (seq !== speechPlaybackSeq) return false;
-    return startAudioBuffer(ctx, decoded);
-  } catch {
-    return false;
-  }
-}
-
-function playViaHtmlAudio(bytes: Uint8Array, seq: number): Promise<boolean> {
-  const audio = getSharedAudioElement();
-  if (!audio) return Promise.resolve(false);
-  try {
-    const dataUri = `data:audio/wav;base64,${bytesToBase64(bytes)}`;
-    activeHtmlAudioSeq = seq;
-    audio.muted = false;
-    audio.volume = 1.0;
-    audio.onended = () => {
-      if (activeHtmlAudioSeq === seq) {
-        activeHtmlAudioSeq = 0;
-      }
+function tryPlayAudioSrc(
+  audio: HTMLAudioElement,
+  src: string,
+  seq: number,
+  onEvent?: SpeechEventListener
+): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
     };
-    audio.src = dataUri;
-    const playPromise = audio.play();
-    if (!playPromise || typeof playPromise.then !== 'function') {
-      audioElUnlocked = true;
-      return Promise.resolve(seq === speechPlaybackSeq);
-    }
-    return playPromise
-      .then(() => {
-        audioElUnlocked = true;
-        return seq === speechPlaybackSeq;
-      })
-      .catch(() => {
+    try {
+      activeHtmlAudioSeq = seq;
+      audio.muted = false;
+      audio.volume = 1.0;
+      audio.onended = () => {
+        if (activeHtmlAudioSeq === seq) {
+          activeHtmlAudioSeq = 0;
+          scheduleStopIosUnmuteChannel(250);
+          onEvent?.({ phase: 'ended', engine: 'offline-mespeak', transport: 'html-audio' });
+        }
+      };
+      audio.onerror = () => {
         if (activeHtmlAudioSeq === seq) {
           activeHtmlAudioSeq = 0;
         }
-        return false;
-      });
-  } catch {
-    if (activeHtmlAudioSeq === seq) {
-      activeHtmlAudioSeq = 0;
+        finish(false);
+      };
+      audio.src = src;
+      const playPromise = audio.play();
+      if (!playPromise || typeof playPromise.then !== 'function') {
+        speechAudioElUnlocked = true;
+        finish(seq === speechPlaybackSeq);
+        return;
+      }
+      playPromise
+        .then(() => {
+          speechAudioElUnlocked = true;
+          finish(seq === speechPlaybackSeq);
+        })
+        .catch(() => {
+          if (activeHtmlAudioSeq === seq) {
+            activeHtmlAudioSeq = 0;
+          }
+          finish(false);
+        });
+    } catch {
+      if (activeHtmlAudioSeq === seq) {
+        activeHtmlAudioSeq = 0;
+      }
+      finish(false);
     }
-    return Promise.resolve(false);
-  }
+  });
 }
 
-function synthesizeWavBytes(engine: OfflineTtsEngine, cleanText: string, rate: number): Uint8Array | null {
+async function playViaHtmlAudio(
+  bytes: Uint8Array,
+  seq: number,
+  cacheKey: string,
+  onEvent?: SpeechEventListener
+): Promise<boolean> {
+  const audio = getSpeechAudioElement();
+  if (!audio || seq !== speechPlaybackSeq) return false;
+
+  // Prefer a cached Blob URL (avoids iOS Safari's data: URI size limit for WAV > ~50 KB).
+  const blobUrl = getOrCreateCachedBlobUrl(cacheKey, bytes);
+  if (blobUrl) {
+    const ok = await tryPlayAudioSrc(audio, blobUrl, seq, onEvent);
+    if (ok || seq !== speechPlaybackSeq) return ok;
+  }
+
+  // Fallback to inline data: URI in environments restricting blob: media URLs.
+  const dataUri = `data:audio/wav;base64,${bytesToBase64(bytes)}`;
+  return tryPlayAudioSrc(audio, dataUri, seq, onEvent);
+}
+
+function synthesizeWav(
+  engine: OfflineTtsEngine,
+  cleanText: string,
+  rate: number
+): { bytes: Uint8Array; cacheKey: string } | null {
   const speedWpm = Math.round(160 * clampRate(rate));
-  const key = `${cleanText.toLowerCase()}|${speedWpm}`;
-  const cached = wavCache.get(key);
-  if (cached) return cached;
+  const cacheKey = `${cleanText.toLowerCase()}|${speedWpm}`;
+  const cached = wavCache.get(cacheKey);
+  if (cached) return { bytes: cached, cacheKey };
 
   const raw = engine.synthAmericanWav(cleanText, speedWpm);
   if (!raw) return null;
@@ -661,8 +912,8 @@ function synthesizeWavBytes(engine: OfflineTtsEngine, cleanText: string, rate: n
     const oldest = wavCache.keys().next().value;
     if (oldest !== undefined) wavCache.delete(oldest);
   }
-  wavCache.set(key, bytes);
-  return bytes;
+  wavCache.set(cacheKey, bytes);
+  return { bytes, cacheKey };
 }
 
 function playWithOfflineEngine(
@@ -670,33 +921,123 @@ function playWithOfflineEngine(
   cleanText: string,
   rate: number,
   seq: number,
-  fromGesture: boolean
+  fallbackToNativeOnFail: boolean,
+  onEvent?: SpeechEventListener
 ): void {
   if (seq !== speechPlaybackSeq) return;
   try {
-    const bytes = synthesizeWavBytes(engine, cleanText, rate);
-    if (!bytes) return;
+    const synthResult = synthesizeWav(engine, cleanText, rate);
+    if (!synthResult) {
+      if (fallbackToNativeOnFail) {
+        speakWithNativeSynthesis(cleanText, rate, seq, false, onEvent);
+      } else {
+        onEvent?.({ phase: 'failed', engine: 'unavailable' });
+      }
+      return;
+    }
+    const { bytes, cacheKey } = synthResult;
+    stopOfflineAudio(true);
+    setAudioSessionPlayback();
 
-    stopOfflineAudio();
-
-    const preferHtmlAudio = fromGesture || (isIOSBrowser() && audioElUnlocked);
-    if (preferHtmlAudio) {
-      // HTMLAudioElement with inline data: WAV bypasses iOS hardware mute switch across iOS versions.
-      void playViaHtmlAudio(bytes, seq).then((ok) => {
-        if (!ok && seq === speechPlaybackSeq) {
-          void playViaWebAudio(bytes, seq);
+    const triggerHtmlFallback = () => {
+      if (seq !== speechPlaybackSeq) return;
+      void playViaHtmlAudio(bytes, seq, cacheKey, onEvent).then((ok) => {
+        if (seq !== speechPlaybackSeq) return;
+        if (ok) {
+          onEvent?.({ phase: 'playing', engine: 'offline-mespeak', transport: 'html-audio' });
+        } else if (fallbackToNativeOnFail) {
+          scheduleStopIosUnmuteChannel(100);
+          speakWithNativeSynthesis(cleanText, rate, seq, false, onEvent);
+        } else {
+          scheduleStopIosUnmuteChannel(100);
+          onEvent?.({ phase: 'failed', engine: 'unavailable' });
         }
       });
-    } else {
-      // After an async hop/watchdog, the unlocked shared AudioContext + sync PCM buffer stays allowed.
-      void playViaWebAudio(bytes, seq).then((ok) => {
-        if (!ok && seq === speechPlaybackSeq) {
-          void playViaHtmlAudio(bytes, seq);
+    };
+
+    const ctx = getSharedAudioContext();
+    if (!ctx) {
+      triggerHtmlFallback();
+      return;
+    }
+
+    if ((ctx.state as string) !== 'running') {
+      void ctx.resume().catch(() => {});
+    }
+
+    const audioBuf = pcmWavToAudioBuffer(ctx, bytes);
+    if (!audioBuf) {
+      triggerHtmlFallback();
+      return;
+    }
+
+    const durationMs = Math.max(250, Math.round(audioBuf.duration * 1000));
+    startIosUnmuteChannel(durationMs + 1_200);
+
+    try {
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuf;
+      src.connect(ctx.destination);
+      activeBufferSource = src;
+      const startClock = ctx.currentTime;
+      let ended = false;
+      let reportedPlaying = false;
+
+      const reportPlayingOnce = () => {
+        if (reportedPlaying || seq !== speechPlaybackSeq) return;
+        reportedPlaying = true;
+        onEvent?.({ phase: 'playing', engine: 'offline-mespeak', transport: 'webaudio' });
+      };
+
+      src.onended = () => {
+        ended = true;
+        clearWebAudioCheckTimer();
+        try {
+          src.disconnect();
+        } catch {
+          // ignore
         }
-      });
+        if (activeBufferSource === src) {
+          activeBufferSource = null;
+        }
+        if (seq === speechPlaybackSeq) {
+          reportPlayingOnce();
+          scheduleStopIosUnmuteChannel(350);
+          onEvent?.({ phase: 'ended', engine: 'offline-mespeak', transport: 'webaudio' });
+        }
+      };
+
+      // Start synchronously inside the tap stack for maximum iOS/Android reliability.
+      src.start(0);
+
+      // Verify after a short window that AudioContext is running AND its clock advances
+      // (catches blocked resume AND the iOS WebKit post-call frozen-currentTime bug).
+      const checkDelayMs = Math.min(280, Math.max(120, Math.round(durationMs * 0.6)));
+      webAudioCheckTimer = setTimeout(() => {
+        webAudioCheckTimer = null;
+        if (ended || seq !== speechPlaybackSeq) return;
+        const state = ctx.state as string;
+        const clockAdvanced = ctx.currentTime > startClock + 0.005;
+        if (state === 'running' && clockAdvanced) {
+          reportPlayingOnce();
+          return;
+        }
+        stopBufferSourceOnly();
+        if (state === 'running' && !clockAdvanced) {
+          discardSharedAudioContext();
+        }
+        triggerHtmlFallback();
+      }, checkDelayMs);
+    } catch {
+      stopBufferSourceOnly();
+      triggerHtmlFallback();
     }
   } catch {
-    // ignore synthesis failure
+    if (fallbackToNativeOnFail) {
+      speakWithNativeSynthesis(cleanText, rate, seq, false, onEvent);
+    } else {
+      onEvent?.({ phase: 'failed', engine: 'unavailable' });
+    }
   }
 }
 
@@ -704,79 +1045,59 @@ function playWithOfflineMeSpeak(
   cleanText: string,
   rate: number,
   seq: number,
-  fromGesture: boolean
-): void {
+  fallbackToNativeOnFail: boolean,
+  onEvent?: SpeechEventListener
+): boolean {
   const syncEngine = getLoadedOfflineTts();
   if (syncEngine) {
-    playWithOfflineEngine(syncEngine, cleanText, rate, seq, fromGesture);
-    return;
+    playWithOfflineEngine(syncEngine, cleanText, rate, seq, fallbackToNativeOnFail, onEvent);
+    return false;
   }
-  void ensureOfflineMeSpeak().then((engine) => {
-    if (engine && seq === speechPlaybackSeq) {
-      playWithOfflineEngine(engine, cleanText, rate, seq, false);
+
+  // Unlock audio channels synchronously during the tap while the 1.89 MB engine loads.
+  unlockSharedAudioContext(true);
+  startIosUnmuteChannel(OFFLINE_ENGINE_LOAD_TIMEOUT_MS + 1_500);
+  onEvent?.({ phase: 'loading', engine: 'offline-mespeak' });
+
+  void Promise.race<OfflineTtsEngine | null>([
+    ensureOfflineMeSpeak(),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), OFFLINE_ENGINE_LOAD_TIMEOUT_MS)),
+  ]).then((engine) => {
+    if (seq !== speechPlaybackSeq) return;
+    if (engine) {
+      playWithOfflineEngine(engine, cleanText, rate, seq, fallbackToNativeOnFail, onEvent);
+    } else if (fallbackToNativeOnFail) {
+      scheduleStopIosUnmuteChannel(100);
+      speakWithNativeSynthesis(cleanText, rate, seq, false, onEvent);
+    } else {
+      scheduleStopIosUnmuteChannel(100);
+      onEvent?.({ phase: 'failed', engine: 'unavailable' });
     }
   });
+  return true;
 }
 
-export function preloadOfflinePronunciation(): void {
-  if (typeof window === 'undefined') return;
-  attachVoicesListener();
-  attachGestureUnlockListeners();
-  void ensureOfflineMeSpeak();
-}
-
-export function isSpeechSupported(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    (('speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined') ||
-      typeof Audio !== 'undefined' ||
-      getAudioContextConstructor() !== null)
-  );
-}
-
-/**
- * Pronounces an English word or phrase in American English (en-US).
- * Unlocks mobile audio synchronously during the user tap, invokes native
- * speechSynthesis directly (even before getVoices() finishes populating),
- * and falls back cleanly to bundled offline meSpeak WAV playback using
- * inline data: URIs and synchronous PCM Web Audio (never blob: URLs).
- */
-export function speakEnglishWord(
-  text: string,
-  _accent: AccentPreference = 'us',
-  rate = 1.0,
-  lang: InterfaceLanguage = 'fa'
-): PronunciationStatus {
-  const cleanText = text.trim();
-  if (!cleanText || typeof window === 'undefined') {
-    return { supported: false, usedFallbackVoice: false, engine: 'unavailable' };
+function speakWithNativeSynthesis(
+  cleanText: string,
+  rate: number,
+  currentSeq: number,
+  allowOfflineFallback: boolean,
+  onEvent?: SpeechEventListener
+): boolean {
+  if (
+    typeof window === 'undefined' ||
+    !('speechSynthesis' in window) ||
+    typeof SpeechSynthesisUtterance === 'undefined'
+  ) {
+    if (allowOfflineFallback) {
+      playWithOfflineMeSpeak(cleanText, rate, currentSeq, false, onEvent);
+    } else {
+      onEvent?.({ phase: 'failed', engine: 'unavailable' });
+    }
+    return false;
   }
 
-  speechPlaybackSeq += 1;
-  const currentSeq = speechPlaybackSeq;
-
-  if (watchdogTimer) {
-    clearTimeout(watchdogTimer);
-    watchdogTimer = null;
-  }
-  stopOfflineAudio();
-  attachGestureUnlockListeners();
-  unlockAudioForMobile(false);
-
-  const hasNativeSpeech =
-    'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
-  const { voice: usVoice, totalVoices } = hasNativeSpeech
-    ? getAmericanEnglishVoice()
-    : { voice: null, totalVoices: 0 };
-
-  if (!hasNativeSpeech || nativeSpeechFailed) {
-    playWithOfflineMeSpeak(cleanText, rate, currentSeq, true);
-    return {
-      supported: true,
-      usedFallbackVoice: true,
-      engine: 'offline-mespeak',
-    };
-  }
+  const { voice: usVoice, totalVoices } = getAmericanEnglishVoice();
 
   try {
     const synth = window.speechSynthesis;
@@ -802,17 +1123,10 @@ export function speakEnglishWord(
     let startedAt = 0;
     const spokenAt = nowMs();
 
-    const clearWatchdog = () => {
-      if (watchdogTimer) {
-        clearTimeout(watchdogTimer);
-        watchdogTimer = null;
-      }
-    };
-
     const triggerFallback = (markNativeBroken: boolean, excludeVoice = false) => {
       if (fallbackTriggered || currentSeq !== speechPlaybackSeq) return;
       fallbackTriggered = true;
-      clearWatchdog();
+      clearWatchdogTimer();
       if (activeUtterance === utterance) activeUtterance = null;
       if (usVoice && (excludeVoice || !isLocalVoice(usVoice))) {
         failedVoiceIds.add(getVoiceId(usVoice));
@@ -825,7 +1139,11 @@ export function speakEnglishWord(
       } catch {
         // ignore
       }
-      playWithOfflineMeSpeak(cleanText, rate, currentSeq, false);
+      if (allowOfflineFallback) {
+        playWithOfflineMeSpeak(cleanText, rate, currentSeq, false, onEvent);
+      } else {
+        onEvent?.({ phase: 'failed', engine: 'unavailable' });
+      }
     };
 
     utterance.onstart = () => {
@@ -834,11 +1152,12 @@ export function speakEnglishWord(
       startedAt = nowMs();
       nativeSpeechFailed = false;
       consecutiveSilentTimeouts = 0;
-      clearWatchdog();
+      clearWatchdogTimer();
+      onEvent?.({ phase: 'playing', engine: 'speech-synthesis', transport: 'speech-synthesis' });
     };
     utterance.onend = () => {
       if (activeUtterance === utterance) activeUtterance = null;
-      clearWatchdog();
+      clearWatchdogTimer();
       if (currentSeq !== speechPlaybackSeq || fallbackTriggered) return;
       const elapsed = started ? nowMs() - startedAt : nowMs() - spokenAt;
       // Detect WebKit/mobile instant silent drops (finishing a real word in < 40 ms).
@@ -852,12 +1171,13 @@ export function speakEnglishWord(
       }
       started = true;
       consecutiveSilentTimeouts = 0;
+      onEvent?.({ phase: 'ended', engine: 'speech-synthesis', transport: 'speech-synthesis' });
     };
     utterance.onerror = (event) => {
       const code = event?.error;
       if (code === 'canceled' || code === 'interrupted') {
         if (activeUtterance === utterance) activeUtterance = null;
-        clearWatchdog();
+        clearWatchdogTimer();
         return;
       }
       if (started) return;
@@ -875,7 +1195,7 @@ export function speakEnglishWord(
       triggerFallback(permanentlyUnavailable, voiceBroken);
     };
 
-    // Call speak() synchronously inside the tap handler to preserve iOS/Android user activation.
+    // Call speak() synchronously inside the tap handler to preserve user activation.
     synth.speak(utterance);
 
     const mobile = isMobileBrowser();
@@ -884,7 +1204,6 @@ export function speakEnglishWord(
 
     const checkStarted = (allowIosGrace: boolean) => {
       if (started || fallbackTriggered || currentSeq !== speechPlaybackSeq) return;
-      // Some iOS Safari builds speak cleanly while delaying or omitting onstart.
       if (ios && allowIosGrace && synth.speaking && !synth.paused) {
         watchdogTimer = setTimeout(() => checkStarted(false), 600);
         return;
@@ -898,29 +1217,122 @@ export function speakEnglishWord(
     };
 
     watchdogTimer = setTimeout(() => checkStarted(true), initialTimeoutMs);
+    return true;
+  } catch {
+    if (allowOfflineFallback) {
+      playWithOfflineMeSpeak(cleanText, rate, currentSeq, false, onEvent);
+    } else {
+      onEvent?.({ phase: 'failed', engine: 'unavailable' });
+    }
+    return false;
+  }
+}
 
+export function preloadOfflinePronunciation(): void {
+  if (typeof window === 'undefined') return;
+  attachVoicesListener();
+  attachGestureUnlockListeners();
+  void ensureOfflineMeSpeak();
+}
+
+export function isSpeechSupported(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    (('speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined') ||
+      typeof Audio !== 'undefined' ||
+      getAudioContextConstructor() !== null)
+  );
+}
+
+/**
+ * Pronounces an English word or phrase in American English (en-US).
+ * On mobile (in 'auto' mode), plays synchronously via the bundled offline
+ * meSpeak engine over Web Audio API + an iOS silent-switch MP3 unmute channel
+ * (with frozen-clock detection and cached Blob/data <audio> fallback) so broken
+ * OEM TTS engines and the iPhone mute switch cannot silence pronunciation.
+ * On desktop (or when 'device' is selected), uses native speechSynthesis first
+ * with automatic offline fallback.
+ */
+export function speakEnglishWord(
+  text: string,
+  _accent: AccentPreference = 'us',
+  rate = 1.0,
+  lang: InterfaceLanguage = 'fa',
+  onEvent?: SpeechEventListener
+): PronunciationStatus {
+  const cleanText = text.trim();
+  if (!cleanText || typeof window === 'undefined') {
+    return { supported: false, usedFallbackVoice: false, engine: 'unavailable' };
+  }
+
+  speechPlaybackSeq += 1;
+  const currentSeq = speechPlaybackSeq;
+
+  clearWatchdogTimer();
+  clearWebAudioCheckTimer();
+  attachGestureUnlockListeners();
+  setAudioSessionPlayback();
+
+  const hasNativeSpeech =
+    'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
+  if (hasNativeSpeech) {
+    getAmericanEnglishVoice();
+  }
+
+  const pref = getSpeechEnginePreference();
+  const mobile = isMobileBrowser();
+  const targetEngine = resolveSpeechEngine(pref, mobile, hasNativeSpeech, nativeSpeechFailed);
+
+  if (targetEngine === 'offline-mespeak') {
+    if (hasNativeSpeech) {
+      try {
+        if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+          window.speechSynthesis.cancel();
+        }
+      } catch {
+        // ignore
+      }
+    }
+    const isLoading = playWithOfflineMeSpeak(cleanText, rate, currentSeq, hasNativeSpeech, onEvent);
+    return {
+      supported: true,
+      usedFallbackVoice: pref === 'auto' && !mobile,
+      engine: 'offline-mespeak',
+      loading: isLoading,
+      message: isLoading
+        ? lang === 'fa'
+          ? 'در حال آماده‌سازی صدای آفلاین...'
+          : 'Preparing offline audio...'
+        : undefined,
+    };
+  }
+
+  stopOfflineAudio(false);
+  // Keep AudioContext awake without emitting a silent <audio> clip that might steal OS TTS focus.
+  unlockSharedAudioContext(false);
+  const startedNative = speakWithNativeSynthesis(cleanText, rate, currentSeq, true, onEvent);
+  if (startedNative) {
     return {
       supported: true,
       usedFallbackVoice: false,
       engine: 'speech-synthesis',
     };
-  } catch {
-    playWithOfflineMeSpeak(cleanText, rate, currentSeq, true);
-    return {
-      supported: true,
-      usedFallbackVoice: true,
-      engine: 'offline-mespeak',
-      message:
-        lang === 'fa'
-          ? 'تلفظ با موتور آفلاین آمریکایی پخش شد.'
-          : 'Played using built-in offline American English engine.',
-    };
   }
+  return {
+    supported: true,
+    usedFallbackVoice: true,
+    engine: 'offline-mespeak',
+    message:
+      lang === 'fa'
+        ? 'تلفظ با موتور آفلاین آمریکایی پخش شد.'
+        : 'Played using built-in offline American English engine.',
+  };
 }
 
 export function playFeedbackTone(kind: 'success' | 'error' | 'flip', enabled: boolean): void {
   if (!enabled || typeof window === 'undefined') return;
   try {
+    setAudioSessionPlayback();
     const ctx = getSharedAudioContext();
     if (!ctx) return;
     if ((ctx.state as string) !== 'running') {

@@ -18,7 +18,12 @@ import {
 import { t } from '../core/i18n';
 import { exportVocabularyToCSV, exportVocabularyToJSON } from '../core/importExport';
 import type { AppSettings, UserProfile, VocabularyEntry } from '../core/types';
-import { speakEnglishWord } from '../services/audioService';
+import {
+  getSpeechEnginePreference,
+  setSpeechEnginePreference,
+  speakEnglishWord,
+  type SpeechEnginePreference,
+} from '../services/audioService';
 import { calculateLevelFromXP } from '../services/storage';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -49,6 +54,10 @@ export function SettingsScreen({
   const [confirmAction, setConfirmAction] = useState<'reset' | 'clean' | null>(null);
   const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
   const [audioTested, setAudioTested] = useState(false);
+  const [audioEngine, setAudioEngine] = useState<SpeechEnginePreference>(() =>
+    getSpeechEnginePreference()
+  );
+  const [audioStatusNote, setAudioStatusNote] = useState<string | null>(null);
 
   const lvlInfo = calculateLevelFromXP(profile.xp);
 
@@ -303,36 +312,95 @@ export function SettingsScreen({
             </select>
           </div>
 
-          <div className="px-5 py-3.5 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <Volume2 className="w-4 h-4 text-sky-400" />
-              <div>
-                <div>{t(lang, 'pronunciationAudio')}</div>
-                <div className="text-xs text-slate-500 dark:text-slate-400">
-                  {lang === 'fa' ? '🇺🇸 انگلیسی آمریکایی (کاملاً آفلاین)' : '🇺🇸 American English (100% Offline)'}
+          <div className="px-5 py-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <Volume2 className="w-4 h-4 text-sky-400 shrink-0" />
+                <div>
+                  <div>{t(lang, 'pronunciationAudio')}</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    {lang === 'fa' ? '🇺🇸 انگلیسی آمریکایی (کاملاً آفلاین)' : '🇺🇸 American English (100% Offline)'}
+                  </div>
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setAudioTested(true);
+                  setAudioStatusNote(null);
+                  const res = speakEnglishWord('Serendipity', 'us', settings.speechRate, lang, (ev) => {
+                    if (ev.phase === 'loading') {
+                      setAudioStatusNote(
+                        lang === 'fa' ? 'در حال آماده‌سازی صدای آفلاین...' : 'Preparing offline audio...'
+                      );
+                    } else if (ev.phase === 'playing') {
+                      setAudioStatusNote(
+                        ev.engine === 'offline-mespeak'
+                          ? lang === 'fa'
+                            ? 'پخش با موتور داخلی (آفلاین)'
+                            : 'Playing with built-in offline engine'
+                          : lang === 'fa'
+                          ? 'پخش با صدای سیستم دستگاه'
+                          : 'Playing with device voice'
+                      );
+                    } else if (ev.phase === 'failed') {
+                      setAudioStatusNote(
+                        lang === 'fa'
+                          ? 'پخش نشد؛ موتور را روی «داخلی آفلاین» بگذارید و دوباره بزنید.'
+                          : 'Could not play; switch to Built-in Offline and retry.'
+                      );
+                    }
+                  });
+                  if (res.loading && res.message) {
+                    setAudioStatusNote(res.message);
+                  }
+                  setTimeout(() => setAudioTested(false), 1800);
+                }}
+                className="touch-manipulation min-h-[36px] px-3.5 py-1.5 rounded-xl bg-sky-500/15 border border-sky-400/35 text-xs font-semibold text-sky-600 dark:text-sky-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {audioTested
+                    ? lang === 'fa'
+                      ? 'در حال پخش...'
+                      : 'Playing...'
+                    : lang === 'fa'
+                    ? 'تست صدا'
+                    : 'Test Audio'}
+                </span>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                speakEnglishWord('Serendipity', 'us', settings.speechRate, lang);
-                setAudioTested(true);
-                setTimeout(() => setAudioTested(false), 1800);
-              }}
-              className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-sky-500/15 border border-sky-400/35 text-xs font-semibold text-sky-600 dark:text-sky-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <Volume2 className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {audioTested
-                  ? lang === 'fa'
-                    ? 'در حال پخش...'
-                    : 'Playing...'
-                  : lang === 'fa'
-                  ? 'تست صدا'
-                  : 'Test Audio'}
+            <div className="flex items-center justify-between gap-3 ps-7">
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                {lang === 'fa' ? 'موتور تلفظ' : 'Speech engine'}
               </span>
-            </button>
+              <select
+                aria-label={lang === 'fa' ? 'موتور تلفظ' : 'Speech engine'}
+                value={audioEngine}
+                onChange={(e) => {
+                  const next = e.target.value as SpeechEnginePreference;
+                  setAudioEngine(next);
+                  setSpeechEnginePreference(next);
+                  setAudioStatusNote(null);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#131C35] border border-slate-200 dark:border-white/[0.1] text-xs"
+              >
+                <option value="auto">
+                  {lang === 'fa' ? 'خودکار (پیشنهادی)' : 'Auto (Recommended)'}
+                </option>
+                <option value="offline">
+                  {lang === 'fa' ? 'داخلی آفلاین (تضمینی)' : 'Built-in Offline (Reliable)'}
+                </option>
+                <option value="device">
+                  {lang === 'fa' ? 'صدای سیستم (طبیعی‌تر)' : 'Device Voice (Natural)'}
+                </option>
+              </select>
+            </div>
+            {audioStatusNote && (
+              <div className="ps-7 text-xs text-sky-600 dark:text-sky-300">
+                {audioStatusNote}
+              </div>
+            )}
           </div>
 
           <div className="px-5 py-3.5 flex items-center justify-between gap-4">
