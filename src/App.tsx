@@ -115,7 +115,7 @@ export default function App() {
 
   if (!state || !stats) {
     return (
-      <div className="min-h-screen bg-midnight-canvas flex items-center justify-center p-6">
+      <div className="min-h-dvh bg-midnight-canvas flex items-center justify-center app-safe-modal-pad">
         <div className="w-10 h-10 rounded-full border-2 border-sky-400 border-t-transparent animate-spin" />
       </div>
     );
@@ -250,10 +250,11 @@ export default function App() {
 
   return (
     <div
-      className={`min-h-screen ${
+      className={`min-h-dvh ${
         isDarkTheme ? 'bg-midnight-canvas text-slate-100' : 'bg-daylight-canvas text-slate-900'
       } flex`}
     >
+      <div aria-hidden="true" className="safe-top-scrim" />
       <NavigationChrome
         activeTab={activeTab}
         onSelectTab={(tab) => {
@@ -265,7 +266,7 @@ export default function App() {
         lang={state.settings.interfaceLanguage}
       />
 
-      <main className="flex-1 min-w-0 pb-[calc(6rem+env(safe-area-inset-bottom))] lg:pb-10 pt-[max(1.25rem,env(safe-area-inset-top))] sm:pt-7 px-4 sm:px-6 lg:px-10 max-w-6xl mx-auto w-full">
+      <main className="app-main-safe flex-1 min-w-0 max-w-6xl mx-auto w-full">
         {showSearchModal ? (
           <CollectionsAndSearch
             words={state.words}

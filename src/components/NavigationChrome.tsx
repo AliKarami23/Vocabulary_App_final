@@ -38,7 +38,7 @@ export function NavigationChrome({
       {/* Desktop Sidebar (lg+) */}
       <aside
         aria-label="Primary Navigation"
-        className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-screen border-e border-slate-200/80 dark:border-white/[0.08] bg-white/80 dark:bg-[#0B1122]/85 backdrop-blur-xl px-4 py-6 justify-between"
+        className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-dvh border-e border-slate-200/80 dark:border-white/[0.08] bg-white/80 dark:bg-[#0B1122]/85 backdrop-blur-xl px-4 pt-[max(1.5rem,env(safe-area-inset-top,0px))] pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] justify-between"
       >
         <div className="space-y-6">
           <div className="flex items-center justify-between px-2">
@@ -108,7 +108,7 @@ export function NavigationChrome({
       {/* Mobile Bottom Navigation Bar (<lg) matching Reference Image */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[calc(4rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] bg-white/90 dark:bg-[#0B1224]/92 backdrop-blur-xl border-t border-slate-200/80 dark:border-white/[0.08] px-2"
+        className="lg:hidden safe-bottom-nav-pad fixed bottom-0 left-0 right-0 z-40 bg-white/90 dark:bg-[#0B1224]/92 backdrop-blur-xl border-t border-slate-200/80 dark:border-white/[0.08]"
       >
         <div className="max-w-lg mx-auto h-full grid grid-cols-5 items-center">
           {navItems.map((item) => {

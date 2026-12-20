@@ -25,9 +25,9 @@ export function OnboardingFlow({ initialLanguage, onComplete, onSkip }: Onboardi
   return (
     <div
       dir={isFa ? 'rtl' : 'ltr'}
-      className="min-h-screen bg-daylight-canvas dark:bg-midnight-canvas flex items-center justify-center p-4 sm:p-8"
+      className="min-h-dvh bg-daylight-canvas dark:bg-midnight-canvas flex items-start justify-center overflow-y-auto app-safe-modal-pad"
     >
-      <div className="w-full max-w-2xl glass-card-elevated rounded-3xl p-6 sm:p-8 space-y-6">
+      <div className="w-full max-w-2xl my-auto glass-card-elevated rounded-3xl p-6 sm:p-8 space-y-6">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-sky-400 via-indigo-500 to-violet-600 flex items-center justify-center text-white font-display font-bold text-xl">

@@ -109,9 +109,9 @@ export function WordDetailModal({
       role="dialog"
       aria-modal="true"
       aria-label={word.englishWord}
-      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-start justify-center app-safe-modal-pad overflow-y-auto"
     >
-      <div className="w-full max-w-2xl glass-card-elevated rounded-3xl p-5 sm:p-7 max-h-[90vh] overflow-y-auto space-y-5">
+      <div className="w-full max-w-2xl my-auto glass-card-elevated rounded-3xl p-5 sm:p-7 app-safe-modal-max-h space-y-5">
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div>

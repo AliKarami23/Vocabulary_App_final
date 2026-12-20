@@ -56,7 +56,7 @@ export function HomeDashboard({
             {profile.name.trim().slice(0, 2).toUpperCase() || 'AH'}
           </div>
           <div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">{t(lang, 'goodMorning')}</p>
+            <p className="text-xs text-slate-500 dark:text-slate-300">{t(lang, 'goodMorning')}</p>
             <h1 className="font-display text-lg font-bold text-slate-900 dark:text-white leading-tight">
               <bdi>{profile.name}</bdi>
             </h1>

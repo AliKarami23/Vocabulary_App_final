@@ -606,9 +606,9 @@ export function SettingsScreen({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-start justify-center overflow-y-auto app-safe-modal-pad"
         >
-          <div className="glass-card-elevated rounded-3xl p-6 max-w-sm w-full space-y-4">
+          <div className="glass-card-elevated rounded-3xl p-6 max-w-sm w-full my-auto app-safe-modal-max-h space-y-4">
             <h3 className="font-display font-bold text-lg text-slate-900 dark:text-white">
               {confirmAction === 'reset'
                 ? lang === 'fa'
