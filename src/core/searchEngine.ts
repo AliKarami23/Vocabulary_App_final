@@ -17,7 +17,7 @@ export function searchVocabulary(
 ): VocabularyEntry[] {
   const q = normalizeText(filters.query);
 
-  return words.filter((w) => {
+  const filtered = words.filter((w) => {
     if (filters.cefrLevel !== 'ALL' && w.cefrLevel !== filters.cefrLevel) {
       return false;
     }
@@ -45,6 +45,9 @@ export function searchVocabulary(
       ...w.alternativePersianMeanings,
       w.englishDefinition,
       ...w.synonyms,
+      ...w.antonyms,
+      ...w.wordFamily,
+      w.topic,
       ...w.tags,
       ...w.collocations,
       ...w.examples.flatMap((ex) => [ex.en, ex.fa]),
@@ -52,5 +55,19 @@ export function searchVocabulary(
     ];
 
     return haystacks.some((item) => normalizeText(item).includes(q));
+  });
+
+  if (!q) return filtered;
+
+  return filtered.sort((a, b) => {
+    const score = (w: VocabularyEntry): number => {
+      const en = normalizeText(w.englishWord);
+      if (en === q) return 0;
+      if (en.startsWith(q)) return 1;
+      if (en.includes(q)) return 2;
+      if (normalizeText(w.persianMeaning).includes(q)) return 3;
+      return 4;
+    };
+    return score(a) - score(b);
   });
 }

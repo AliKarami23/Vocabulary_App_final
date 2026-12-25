@@ -39,8 +39,8 @@ export function OnboardingFlow({ initialLanguage, onComplete, onSkip }: Onboardi
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {isFa
-                  ? 'گنجینه یکپارچه ۱۰٬۵۰۰+ واژه انگلیسی آمریکایی — کاملاً آفلاین و بدون نیاز به ثبت‌نام'
-                  : 'Unified 10,500+ American English-Persian vocabulary studio — 100% offline, guest-ready'}
+                  ? 'گنجینه یکپارچه ۲٬۰۰۰ واژه غنی‌شده انگلیسی آمریکایی — کاملاً آفلاین و بدون نیاز به ثبت‌نام'
+                  : 'Unified 2,000 enriched American English-Persian vocabulary studio — 100% offline, guest-ready'}
               </p>
             </div>
           </div>

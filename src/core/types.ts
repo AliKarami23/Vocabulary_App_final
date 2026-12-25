@@ -9,6 +9,11 @@ export type PartOfSpeech =
   | 'idiom'
   | 'preposition'
   | 'conjunction'
+  | 'pronoun'
+  | 'determiner'
+  | 'modal_verb'
+  | 'interjection'
+  | 'phrase'
   | 'expression';
 
 export type LearningStatus = 'NEW' | 'LEARNING' | 'REVIEW' | 'MASTERED' | 'SUSPENDED';
@@ -61,6 +66,9 @@ export interface VocabularyEntry {
   topic: string;
   collectionIds: string[];
   frequencyLevel: 'high' | 'medium' | 'academic' | 'rare';
+  frequencyRank?: number;
+  frequencyCount?: number;
+  cefrHint?: string;
   isFavorite: boolean;
   personalNotes: string;
   learningStatus: LearningStatus;

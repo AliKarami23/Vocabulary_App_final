@@ -187,6 +187,11 @@ export function formatPos(pos: PartOfSpeech, lang: InterfaceLanguage): string {
     idiom: { en: 'Idiom', fa: 'اصطلاح' },
     preposition: { en: 'Preposition', fa: 'حرف اضافه' },
     conjunction: { en: 'Conjunction', fa: 'حرف ربط' },
+    pronoun: { en: 'Pronoun', fa: 'ضمیر' },
+    determiner: { en: 'Determiner', fa: 'محدد' },
+    modal_verb: { en: 'Modal Verb', fa: 'فعل کمکی وجهی' },
+    interjection: { en: 'Interjection', fa: 'حرف ندا' },
+    phrase: { en: 'Phrase', fa: 'عبارت' },
     expression: { en: 'Expression', fa: 'عبارت' },
   };
   return lang === 'fa' ? `${map[pos].fa} · ${map[pos].en}` : map[pos].en;

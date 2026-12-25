@@ -32,7 +32,8 @@ export interface CompactPersistedPayload {
   settings: AppSettings;
 }
 
-const STORAGE_KEY = 'luminalex_db_v2';
+const STORAGE_KEY = 'luminalex_db_v3';
+const PREV_STORAGE_KEY = 'luminalex_db_v2';
 const LEGACY_KEY = 'luminalex_db_v1';
 const DB_NAME = 'luminalex_sqlite_web';
 const STORE_NAME = 'app_state';
@@ -144,7 +145,7 @@ export function extractCompactPayload(state: AppPersistedState): CompactPersiste
   }
 
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     useEmptySeed: Boolean(state.useEmptySeed),
     deltasById,
     customWords,
@@ -173,7 +174,7 @@ export function hydrateCompactPayload(payload: CompactPersistedPayload): AppPers
   const custom = (payload.customWords ?? []).filter((w) => !existingIds.has(w.id));
 
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     useEmptySeed: Boolean(payload.useEmptySeed),
     words: [...custom, ...baseWords],
     collections: SEED_COLLECTIONS,
@@ -186,7 +187,7 @@ export function hydrateCompactPayload(payload: CompactPersistedPayload): AppPers
 
 export function createInitialState(withSampleWords = true): AppPersistedState {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     useEmptySeed: !withSampleWords,
     words: withSampleWords ? getSeedWords().map((w) => ({ ...w })) : [],
     collections: SEED_COLLECTIONS,
@@ -216,31 +217,22 @@ function openIndexedDB(): Promise<IDBDatabase | null> {
   });
 }
 
-function migrateLegacyState(legacy: AppPersistedState): AppPersistedState {
-  const seed = getSeedWords();
-  const byEn = new Map(seed.map((w) => [w.englishWord.toLowerCase(), w]));
-  const seenEn = new Set<string>();
-  const merged: VocabularyEntry[] = [];
-
-  for (const w of legacy.words ?? []) {
-    const key = w.englishWord.toLowerCase();
-    seenEn.add(key);
-    const seedMatch = byEn.get(key);
-    merged.push(seedMatch ? { ...seedMatch, ...w, collectionIds: ['all'] } : { ...w, collectionIds: ['all'] });
-  }
-  for (const s of seed) {
-    if (!seenEn.has(s.englishWord.toLowerCase())) {
-      merged.push(s);
-    }
-  }
+export function migrateLegacyState(legacy: Partial<AppPersistedState | CompactPersistedPayload>): AppPersistedState {
+  // Complete replacement: preserve profile & settings while discarding all old vocabulary entries
+  // and any stale review logs referencing old word IDs.
+  const seed = getSeedWords().map((w) => ({ ...w }));
+  const validIds = new Set(seed.map((w) => w.id));
+  const preservedLogs = Array.isArray(legacy.reviewLogs)
+    ? legacy.reviewLogs.filter((l) => validIds.has(l.wordId))
+    : [];
 
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     useEmptySeed: false,
-    words: merged,
+    words: seed,
     collections: SEED_COLLECTIONS,
-    reviewLogs: legacy.reviewLogs ?? [],
-    sessions: legacy.sessions ?? [],
+    reviewLogs: preservedLogs,
+    sessions: Array.isArray(legacy.sessions) ? legacy.sessions : [],
     profile: { ...DEFAULT_PROFILE, ...(legacy.profile ?? {}) },
     settings: { ...DEFAULT_SETTINGS, ...(legacy.settings ?? {}), preferredAccent: 'us' },
   };
@@ -251,12 +243,12 @@ export async function loadAppState(): Promise<AppPersistedState> {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as CompactPersistedPayload;
-      if (parsed && parsed.schemaVersion === 2) {
+      if (parsed && parsed.schemaVersion === 3) {
         return hydrateCompactPayload(parsed);
       }
     }
   } catch {
-    // Fallback to IndexedDB or legacy
+    // Fallback to IndexedDB or previous schema
   }
 
   try {
@@ -271,36 +263,44 @@ export async function loadAppState(): Promise<AppPersistedState> {
             resolve(getReq.result as CompactPersistedPayload);
             return;
           }
-          const legacyReq = store.get(LEGACY_KEY);
-          legacyReq.onsuccess = () => resolve((legacyReq.result as AppPersistedState) ?? null);
-          legacyReq.onerror = () => resolve(null);
+          const prevReq = store.get(PREV_STORAGE_KEY);
+          prevReq.onsuccess = () => {
+            if (prevReq.result) {
+              resolve(prevReq.result as CompactPersistedPayload);
+              return;
+            }
+            const legacyReq = store.get(LEGACY_KEY);
+            legacyReq.onsuccess = () => resolve((legacyReq.result as AppPersistedState) ?? null);
+            legacyReq.onerror = () => resolve(null);
+          };
+          prevReq.onerror = () => resolve(null);
         };
         getReq.onerror = () => resolve(null);
       });
       db.close();
       if (data) {
-        if ('deltasById' in data && data.schemaVersion === 2) {
+        if ('deltasById' in data && data.schemaVersion === 3) {
           return hydrateCompactPayload(data);
         }
-        if ('words' in data && Array.isArray(data.words)) {
-          return migrateLegacyState(data);
-        }
+        return migrateLegacyState(data);
       }
     }
   } catch {
-    // Fallback to legacy localStorage
+    // Fallback to previous/legacy localStorage
   }
 
-  try {
-    const legacyRaw = localStorage.getItem(LEGACY_KEY);
-    if (legacyRaw) {
-      const parsed = JSON.parse(legacyRaw) as AppPersistedState;
-      if (parsed && Array.isArray(parsed.words)) {
-        return migrateLegacyState(parsed);
+  for (const key of [PREV_STORAGE_KEY, LEGACY_KEY]) {
+    try {
+      const prevRaw = localStorage.getItem(key);
+      if (prevRaw) {
+        const parsed = JSON.parse(prevRaw) as CompactPersistedPayload | AppPersistedState;
+        if (parsed && typeof parsed === 'object') {
+          return migrateLegacyState(parsed);
+        }
       }
+    } catch {
+      // Ignore parse corruption
     }
-  } catch {
-    // Ignore parse corruption
   }
 
   return createInitialState(true);

@@ -1,0 +1,20 @@
+You are an expert American-English vocabulary editor and Persian (Farsi) language educator.
+
+I am uploading a dataset containing exactly 2,000 English vocabulary words. Enrich the dataset; do not replace, delete, reorder, merge, or duplicate any word.
+
+For every record:
+1. Preserve id, word, frequency_rank, frequency_count_in_reference, and cefr_hint exactly.
+2. Add an accurate natural Persian meaning. Include the most common senses, not an exhaustive dictionary entry.
+3. Identify the correct part of speech (noun, verb, adjective, adverb, preposition, conjunction, pronoun, determiner, modal_verb, interjection, or phrase).
+4. Add American English IPA pronunciation.
+5. Write one natural, useful American-English example sentence appropriate for a learner, plus its natural Persian translation.
+6. Assign one practical topic category (Everyday Life, People, Work, Technology, Education, Travel, Food, Health, Emotions, Nature, Science, Business, Communication, or Other).
+7. Do not invent meanings. If a word is ambiguous, give the most common learner-relevant meaning and note the part of speech.
+8. Keep the Persian clear and idiomatic.
+
+Output:
+- Return valid JSONL, one JSON object per line.
+- Keep exactly 2,000 records and the original IDs 1–2000.
+- Do the work in batches of 100 records if output limits require it.
+- At the end, validate record count, unique IDs, unique words, required fields, and valid JSON.
+- Do not claim completion until all 2,000 records have been enriched and validated.

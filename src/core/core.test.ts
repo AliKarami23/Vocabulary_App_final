@@ -9,7 +9,7 @@ import { computeStatistics } from './statsEngine';
 import { exportVocabularyToCSV, exportVocabularyToJSON, importVocabularyFromText, isDuplicateEnglishWord } from './importExport';
 import type { ReviewLog } from './types';
 
-import { createInitialState, extractCompactPayload, hydrateCompactPayload } from '../services/storage';
+import { createInitialState, extractCompactPayload, hydrateCompactPayload, migrateLegacyState } from '../services/storage';
 import {
   buildOnlineAudioCandidates,
   bytesToBase64,
@@ -23,19 +23,86 @@ import {
   YOUDAO_HOST,
 } from '../services/audioService';
 
-test('seed dataset provides >= 10,000 distinct American English words in a single unified bank', () => {
+test('seed dataset completely replaces old vocabulary with exactly 2,000 unique enriched words', () => {
   const words = createSeedVocabulary();
-  assert.ok(words.length >= 10000, `Expected >= 10000 offline words, got ${words.length}`);
+  assert.equal(words.length, 2000, `Expected exactly 2000 words, got ${words.length}`);
   assert.equal(SEED_COLLECTIONS.length, 1);
   assert.equal(SEED_COLLECTIONS[0].id, 'all');
 
   const uniqueLower = new Set(words.map((w) => w.englishWord.toLowerCase()));
-  assert.equal(uniqueLower.size, words.length, 'Seed vocabulary should not contain duplicate English words');
-  for (const w of words) {
-    assert.ok(w.persianMeaning.length > 0, `Missing Persian meaning for ${w.englishWord}`);
-    assert.ok(w.ipaPronunciation.length > 0, `Missing US IPA for ${w.englishWord}`);
-    assert.ok(w.collectionIds.includes('all'));
+  assert.equal(uniqueLower.size, 2000, 'Seed vocabulary must contain 2,000 unique English words');
+
+  // Verify sequential original IDs 1..2000
+  for (let i = 0; i < words.length; i += 1) {
+    assert.equal(words[i].id, String(i + 1), `Expected sequential ID ${i + 1}, got ${words[i].id}`);
+    assert.ok(words[i].persianMeaning.length > 0, `Missing Persian meaning for ${words[i].englishWord}`);
+    assert.ok(/^\/.+\/$/.test(words[i].ipaPronunciation), `Missing/invalid US IPA for ${words[i].englishWord}: ${words[i].ipaPronunciation}`);
+    assert.ok(words[i].examples.length >= 1, `Missing example for ${words[i].englishWord}`);
+    assert.ok(words[i].topic.length > 0 && words[i].topic !== 'all', `Missing category for ${words[i].englishWord}`);
+    assert.ok(words[i].collectionIds.includes('all'));
   }
+
+  // Confirm old seed entries are gone and new CSV entries are present verbatim
+  assert.equal(uniqueLower.has('serendipity'), false);
+  assert.equal(uniqueLower.has('resilience'), false);
+  assert.equal(words[0].englishWord, 'the');
+  assert.equal(words[1999].englishWord, 'portions');
+});
+
+test('migration from legacy v2 discards old vocabulary while preserving profile and settings', () => {
+  const migrated = migrateLegacyState({
+    schemaVersion: 2,
+    profile: {
+      name: 'Ali Test',
+      level: 4,
+      xp: 450,
+      proficiencyLevel: 'B2',
+      learningGoal: 'daily',
+      onboardingCompleted: true,
+      isGuest: true,
+    },
+    settings: {
+      interfaceLanguage: 'fa',
+      learningDirection: 'en_to_fa',
+      theme: 'dark',
+      preferredAccent: 'us',
+      speechRate: 0.9,
+      dailyNewWordGoal: 30,
+      dailyReviewGoal: 50,
+      preferredLearningMode: 'classic_flashcard',
+      flashcard3DEnabled: true,
+      soundEffectsEnabled: true,
+      hapticFeedbackEnabled: true,
+      gamificationEnabled: true,
+      notificationsEnabled: false,
+      reminderTime: '09:00',
+      reminderCategories: { dailyGoal: true, dueReviews: true, streakReminder: true },
+      fontSizeScale: 'standard',
+      highContrastMode: false,
+      cloudSyncEnabled: false,
+    },
+    reviewLogs: [
+      {
+        id: 'old_log',
+        wordId: 'v10k_00001',
+        mode: 'classic_flashcard',
+        grade: 'good',
+        wasCorrect: true,
+        responseTimeMs: 1200,
+        previousStatus: 'NEW',
+        newStatus: 'REVIEW',
+        scheduledDays: 3,
+        reviewedAt: '2026-12-01T10:00:00.000Z',
+      },
+    ],
+  });
+
+  assert.equal(migrated.schemaVersion, 3);
+  assert.equal(migrated.words.length, 2000);
+  assert.equal(migrated.profile.name, 'Ali Test');
+  assert.equal(migrated.settings.dailyNewWordGoal, 30);
+  assert.equal(migrated.reviewLogs.length, 0);
+  assert.equal(migrated.words.some((w) => w.id.startsWith('v10k_')), false);
 });
 
 test('compact delta persistence preserves edits and custom words cleanly in minimal bytes', () => {
@@ -123,18 +190,18 @@ test('Quiz engine handles multiple choice, fill blank, spelling check, and XP', 
   assert.equal(mc[0].options?.length, 4);
   assert.ok(mc[0].options?.includes(targets[0].persianMeaning));
 
-  const masked = maskWordInSentence('Finding that book was pure serendipity.', 'Serendipity');
+  const masked = maskWordInSentence('Clear education opens opportunities.', 'education');
   assert.ok(masked.includes('________'));
 
-  assert.equal(checkTextAnswer('  serendipity ', 'Serendipity'), true);
-  assert.equal(checkTextAnswer('serendipit', 'Serendipity'), false);
+  assert.equal(checkTextAnswer('  education ', 'education'), true);
+  assert.equal(checkTextAnswer('educatio', 'education'), false);
   assert.ok(calculateSessionXP(5, 5, 'mixed_review') > calculateSessionXP(3, 5, 'multiple_choice'));
 });
 
-test('Search engine matches Persian, English, synonyms, and filters', () => {
+test('Search engine matches Persian, English, synonyms, POS filters, and categories', () => {
   const words = createSeedVocabulary();
   const resEn = searchVocabulary(words, {
-    query: 'serend',
+    query: 'education',
     cefrLevel: 'ALL',
     partOfSpeech: 'ALL',
     collectionId: 'ALL',
@@ -142,10 +209,10 @@ test('Search engine matches Persian, English, synonyms, and filters', () => {
     favoritesOnly: false,
     difficulty: 'ALL',
   });
-  assert.equal(resEn[0]?.englishWord, 'Serendipity');
+  assert.equal(resEn[0]?.englishWord, 'education');
 
   const resFa = searchVocabulary(words, {
-    query: 'تاب‌آوری',
+    query: 'فرصت',
     cefrLevel: 'ALL',
     partOfSpeech: 'ALL',
     collectionId: 'ALL',
@@ -153,16 +220,27 @@ test('Search engine matches Persian, English, synonyms, and filters', () => {
     favoritesOnly: false,
     difficulty: 'ALL',
   });
-  assert.ok(resFa.some((w) => w.englishWord === 'Resilience'));
+  assert.ok(resFa.some((w) => w.englishWord === 'opportunity'));
+
+  const modalVerbs = searchVocabulary(words, {
+    query: '',
+    cefrLevel: 'ALL',
+    partOfSpeech: 'modal_verb',
+    collectionId: 'ALL',
+    learningStatus: 'ALL',
+    favoritesOnly: false,
+    difficulty: 'ALL',
+  });
+  assert.ok(modalVerbs.length >= 5);
 });
 
 test('Import/export validates input, detects duplicates, and preserves existing words', () => {
   const words = createSeedVocabulary().slice(0, 5);
-  assert.ok(isDuplicateEnglishWord('serendipity', words));
+  assert.ok(isDuplicateEnglishWord('THE', words));
 
   const jsonExport = exportVocabularyToJSON(words);
   const csvExport = exportVocabularyToCSV(words);
-  assert.ok(csvExport.includes('Serendipity'));
+  assert.ok(csvExport.includes('the'));
 
   const dupResult = importVocabularyFromText(jsonExport, words);
   assert.equal(dupResult.added.length, 0);
@@ -290,14 +368,14 @@ test('Speech engine resolver, studio MP3 candidate builder, PCM resampler, and s
   assert.equal(resolveSpeechEngine('offline', true, true, false), 'offline-mespeak');
 
   // Single English word -> Oxford studio human MP3 -> Google US TTS -> Youdao US
-  const single = buildOnlineAudioCandidates('Serendipity');
+  const single = buildOnlineAudioCandidates('opportunity');
   assert.deepEqual(
     single.map((c) => c.label),
     ['oxford', 'google', 'youdao']
   );
   assert.equal(
     single[0].url,
-    'https://ssl.gstatic.com/dictionary/static/sounds/oxford/serendipity--_us_1.mp3'
+    'https://ssl.gstatic.com/dictionary/static/sounds/oxford/opportunity--_us_1.mp3'
   );
 
   // Multi-word phrase -> skips Oxford, uses Google US TTS -> Youdao US

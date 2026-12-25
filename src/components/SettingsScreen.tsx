@@ -330,7 +330,7 @@ export function SettingsScreen({
                 onClick={() => {
                   setAudioTested(true);
                   setAudioStatusNote(null);
-                  const res = speakEnglishWord('Serendipity', 'us', settings.speechRate, lang, (ev) => {
+                  const res = speakEnglishWord('opportunity', 'us', settings.speechRate, lang, (ev) => {
                     if (ev.phase === 'loading') {
                       setAudioStatusNote(
                         ev.engine === 'online-mp3'
@@ -544,7 +544,7 @@ export function SettingsScreen({
                 onClick={onRestoreSample}
                 className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-white/[0.07] text-xs font-semibold"
               >
-                {lang === 'fa' ? 'بازیابی گنجینه کامل (۱۰٬۵۰۰+)' : 'Restore Full 10,500+ Bank'}
+                {lang === 'fa' ? 'بازیابی گنجینه کامل (۲٬۰۰۰ لغت)' : 'Restore Full 2,000 Bank'}
               </button>
               <button
                 type="button"

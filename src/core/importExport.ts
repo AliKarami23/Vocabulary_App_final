@@ -113,6 +113,11 @@ function normalizePos(val: unknown): PartOfSpeech {
     'idiom',
     'preposition',
     'conjunction',
+    'pronoun',
+    'determiner',
+    'modal_verb',
+    'interjection',
+    'phrase',
     'expression',
   ];
   return (allowed.includes(s as PartOfSpeech) ? s : 'noun') as PartOfSpeech;

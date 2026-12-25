@@ -121,6 +121,8 @@ export function WordDetailModal({
               </h2>
               <span className="text-xs font-mono-tabular text-sky-500 font-semibold">
                 {word.cefrLevel} · {formatPos(word.partOfSpeech, lang)}
+                {word.topic && word.topic !== 'all' ? ` · ${word.topic}` : ''}
+                {word.frequencyRank ? ` · #${word.frequencyRank}` : ''}
               </span>
             </div>
             <div dir="ltr" className="font-mono-tabular text-sm text-slate-500 dark:text-slate-300 mt-1">

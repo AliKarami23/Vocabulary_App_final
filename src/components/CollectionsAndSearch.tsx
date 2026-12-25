@@ -321,6 +321,13 @@ export function CollectionsAndSearch({
                 <option value="verb">Verb</option>
                 <option value="adjective">Adjective</option>
                 <option value="adverb">Adverb</option>
+                <option value="preposition">Preposition</option>
+                <option value="conjunction">Conjunction</option>
+                <option value="pronoun">Pronoun</option>
+                <option value="determiner">Determiner</option>
+                <option value="modal_verb">Modal Verb</option>
+                <option value="interjection">Interjection</option>
+                <option value="phrase">Phrase</option>
                 <option value="phrasal_verb">Phrasal Verb</option>
                 <option value="idiom">Idiom</option>
               </select>
@@ -395,6 +402,13 @@ export function CollectionsAndSearch({
               <option value="verb">Verb</option>
               <option value="adjective">Adjective</option>
               <option value="adverb">Adverb</option>
+              <option value="preposition">Preposition</option>
+              <option value="conjunction">Conjunction</option>
+              <option value="pronoun">Pronoun</option>
+              <option value="determiner">Determiner</option>
+              <option value="modal_verb">Modal Verb</option>
+              <option value="interjection">Interjection</option>
+              <option value="phrase">Phrase</option>
               <option value="phrasal_verb">Phrasal Verb</option>
               <option value="idiom">Idiom</option>
             </select>
